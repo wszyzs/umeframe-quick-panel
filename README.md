@@ -134,6 +134,10 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 
 面板按 540px 设计宽度排版；注入 QAM 后按真实内容 wrapper 的宽度等比缩放（`transform: scale(k)`，k = wrapper宽/540，限制 0.45–1.6），不改变设计布局，不再把字号/行压扁挤在一起；QAM 尺寸变化时自动重算。
 
+## 强制一侧手追时不再闪手柄射线（驱动补丁追加）
+
+官方驱动在手暂时丢失（手出视野/追踪抖动/`no_data`>3s）时会把该侧角色还给手柄，即使 `controllers_with_hands_<side> = false` 也一样，于是手柄射线每隔几秒冒一次。`apply_perhand.py` 追加 `force-hold-role`：强制/永久开启的一侧在生效期间即使手丢失也保持手设备角色；强制到期或关闭永久开启后恢复正常，`hand_off_<side> = 1`（永久关闭）仍优先。需重新编译并安装驱动（见 device/patch/README.md）。
+
 ## 更新渠道（Stable / Beta）
 
 面板设置里新增 **更新渠道**：

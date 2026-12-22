@@ -47,6 +47,21 @@ cp -a ~/qf-driver-build/fht "$ROOT/driver/fht"
 systemctl --user restart steamvr.service   # 让 SteamVR 重新加载驱动
 ```
 
+
+### 强制/永久开启一侧时手柄射线闪烁（force-hold-role）
+
+官方驱动里手一旦“丢失”（手出视野、追踪抖动、`no_data` 超过 3 秒）就会把该侧角色还给手柄，手柄随即接管并出现手柄射线；
+即使 `controllers_with_hands_<side> = false` 也一样，因为该开关只阻止“控制器在手里时让位”，不阻止 lost 时让位。
+补丁的第二段（`force-hold-role`）在最终 yield 决策后加：
+
+```cpp
+if (!cwh_side_[s] && !hand_off_[s]) yield[s] = false;
+```
+
+即 **强制/永久开启的一侧，在开关生效期间即使手暂时丢失也保持手设备的角色**（deviceIsConnected=true、不会把手柄拉进来），
+所以手柄的激光射线不会再一阵一阵冒出来；`hand_off_<side> = 1`（永久关闭）仍然优先，照常让手柄接管该侧。
+强制到期 / 关闭永久开启后，`cwh_side_` 恢复 true，行为回到官方默认。
+
 ## 验证
 
 ```bash

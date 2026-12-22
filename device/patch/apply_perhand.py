@@ -75,6 +75,20 @@ def patch(text: str) -> str:
         "    bool cwh_side_[2] = {true, true}, hand_off_[2] = {false, false};  // UmeFrame Quick Panel per-hand keys\n",
         "members",
     )
+    # A forced/permanently-enabled side must keep the role even while the hand is
+    # lost (hand out of view, tracker hiccup): otherwise SteamVR hands the side
+    # back to the controller, whose pointer/ray then flashes every time hand
+    # tracking blinks.
+    text = rep(
+        text,
+        "            if (raw) last_yield_[s] = now;\n            yield[s] = raw || now - last_yield_[s] < std::chrono::milliseconds(handover_settle_ms_);\n",
+        "            if (raw) last_yield_[s] = now;\n            yield[s] = raw || now - last_yield_[s] < std::chrono::milliseconds(handover_settle_ms_);\n"
+        "            // UmeFrame Quick Panel: controllers_with_hands_<side> = false (Force / Permanently Enable): keep the\n"
+        "            // hand's role even while the hand is lost, so the controller never grabs the side and flashes its ray.\n"
+        "            // hand_off_<side> = 1 still wins (that side is permanently the controller's).\n"
+        "            if (!cwh_side_[s] && !hand_off_[s]) yield[s] = false;\n",
+        "force-hold-role",
+    )
     return text
 
 
