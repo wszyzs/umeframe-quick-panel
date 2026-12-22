@@ -646,10 +646,14 @@ class QuickPanel:
             self.ume_share / "VERSION",
             self.ume_share / "share" / "frame-hand-tracking" / "VERSION",
             self.ume_share / "bin" / "UME_VERSION",
+            self.ume_share / "src" / "VERSION",
             self.ume_cfg / "ume_version",
+            self.home / "UmeFrame-NPU-Temp" / "VERSION",
+            self.home / "UmeFrame-latest-NPU-ready" / "VERSION",
+            self.home / "UmeFrame" / "VERSION",
         ):
             try:
-                m = re.search(r"\d+\.\d+\.\d+", p.read_text(encoding="utf-8", errors="replace"))
+                m = re.search(r"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?", p.read_text(encoding="utf-8", errors="replace"))
                 if m:
                     return m.group(0)
             except Exception:

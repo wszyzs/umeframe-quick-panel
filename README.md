@@ -145,9 +145,8 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 
 ## 支持的 UmeFrame 版本
 
-- 官方仓库 <https://github.com/zymooll/UmeFrame>：支持基础版本 **1.2.0**（`1.2.0` / `v1.2.0`）。
-- NPU 分叉 <https://github.com/wszyzs/UmeFrame-NPU-Temp>：**1.2.0 后面带后缀**的版本同样支持，例如
-  `v1.2.0-cdsp_hmx.6d7162-qp1`（该分叉现有 tag）、`1.2.0-npu`、`1.2.0+cdsp_hmx`。
+- 官方仓库 <https://github.com/zymooll/UmeFrame>：官方 bundle 的 `VERSION` 为 **`v1.2.0`**（基础版本 1.2.0）。
+- NPU 分叉 <https://github.com/wszyzs/UmeFrame-NPU-Temp>：**`VERSION` = `1.2.0+cdsp_hmx.6d7162`**，现有 tag **`v1.2.0-cdsp_hmx.6d7162-qp1`** —— 即 **1.2.0 后面带后缀**（`-xxx` 或 `+xxx`，启用 NPU）的版本同样支持，例如 `1.2.0-npu`、`1.2.0+cdsp_hmx`。
 - 判定正则：`^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$`；不匹配的版本会弹“不兼容的 UmeFrame 版本”提示（可强制启用/勾选永久忽略）。
 - 以上与推理后端无关：CPU（`ncnn_int8`/`onnx`）和 NPU（`cdsp_hmx`）共用同一份快捷面板逻辑，不需要为 NPU 单独适配或单独构建；
   驱动补丁与 tracker 补丁也只看源码版本（1.2.0 系列），与后端无关。
