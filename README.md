@@ -1,7 +1,7 @@
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
 
-在 Steam Frame 的 **快速设置菜单（QAM）** 底栏 `?` 右侧加一个手追标签，点开后是「摄像头手追」控制面板。
+在 Steam Frame 的 **快速设置菜单（QAM）** 底栏最后一个原生标签（`?` 帮助）右侧加一个手追标签，点开后是「摄像头手追」控制面板。
 功能与交互按 `umeframe-qam-handoff.md`（v0.1 · by 无色之羽）实现。
 
 官方 UmeFrame 没有 QAM 扩展接口 → 用与 `steam-frame-fan-panel` 相同的办法：从 **GamepadUI 的 CEF 调试端口（约 8081）注入**一份前端脚本，
