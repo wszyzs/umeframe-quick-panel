@@ -7,25 +7,40 @@ UmeFrame has no official QAM extension API, so this uses the same approach as `s
 
 Repo: <https://github.com/wszyzs/umeframe-quick-panel> · Stable release: <https://github.com/wszyzs/umeframe-quick-panel/releases/latest> · Beta channel: pre-releases (e.g. `v0.2.1-beta.1`).
 
-## Feature map (handoff → implementation)
+## How it works
 
-| Handoff item | Implementation |
-| --- | --- |
-| QAM tab right of `?`, full panel, no native node removed | Injected into every `valve.steam.gamepadui.barpopup` target; clones the last native tab, own `#fht-qam-root` Shadow DOM host; isolated `fht-qam-*` prefix, idempotent, coexists with the fan panel |
-| Master switch reads real state, not persisted | Reads/writes `handtracking.conf` `enabled`; turning off clears force, resets + disables permanent-enable; restart protection handled at daemon start |
-| Force Left / Right / Both, 3-press 0/3→3/3 + jelly, lockout bar | Per-side `controllers_with_hands_left/right = false` (needs driver patch); both = `controllers_with_hands = false` or per-side; countdown enforced by the daemon, survives panel reloads; 0 s cooldown never starts a force |
-| Status card (backend / model / service) | Reads `umetrack_backbone`, `backend`, `umetrack_model`, `systemctl --user is-active fht-trackerd`; shows "not installed" and disables controls when UmeFrame is missing |
-| Open UmeFrame | Starts `~/.local/share/frame-hand-tracking/bin/fht_settings` in the user session |
-| Permanently Disable left/right | Driver key `hand_off_left/right = 1`; both on → master off, both switches reset, popup; mutually exclusive with permanent-enable |
-| Permanently Enable left/right | Driver key `controllers_with_hands_left/right = false`; second side needs a confirmation click (blue ring + hint); reset + disabled when master is off |
-| Modify and Back Up Original Config | Captures the six UmeFrame files + SHA-256 manifest into the backup dir, then applies; gate: everything except gear/language/open is disabled without a valid backup; later backups overwrite the old one |
-| Language `lang` vs `umeLang`, sync | UI language only in plugin state; sync: English restores the backed-up original language files, Chinese uses `device/lang/zh`, Traditional Chinese uses `device/lang/zh-Hant` |
-| Restore (second confirmation, keeps `lang`, clears marker) | Verifies manifest hashes first; restores files + snapshot (per-hand flags, rate, `umeLang`); keeps backup; UI language untouched |
-| Uninstall | Restores from backup (incl. language), clears marker, stops/removes the user unit, program dir, state dir and backup dir |
-| Anti-stuck protection | Persisted; 3 s countdown + 3 confirm clicks; on daemon start (after SteamVR/device restart): dual permanent-enable → both off, `fast_hands` 90 → official `fast_hands.sh set 60` |
-| Cooldown 0–60 s, version gate with ignore option, residual/damaged marker detection | Implemented as in the handoff; marker is written only after a successful UmeFrame-modifying action (not by backup alone) |
-| Update channel | Real self-update via GitHub Releases or a LAN `update.json` feed: Stable/Beta, semver compare, SHA-256 check, safe extract, atomic replace, service restart |
-| Single-side stop | Driver `hand_off_*` makes the hand device yield that side; tracker-side per-side skip is not in this repo yet |
+```text
+                      Steam Frame (SteamOS, user steamos)
+┌────────────────────────────────────┐   CDP  ws://127.0.0.1:8081
+│ SteamVR GamepadUI · barpopup page   │◀──────────────────────────────┐
+│  #QuickAccess-Menu                  │                               │
+│   ├─ native tabs ····· ? (help)     │                     ┌─────────┴──────────┐
+│   ├─ #fht-qam-tab  (clone of ?)     │   HTTP  17872       │ fht_qamd.py         │
+│   └─ #fht-qam-panel (own wrapper)   │◀───────────────────▶│ user systemd service│
+│        └─ Shadow DOM: panel UI      │                     │ · state / actions   │
+└────────────────────────────────────┘                     │ · backup/restore    │
+                                                           │ · updates / injector│
+   busctl --user monitor ◀─── systemd user bus (SteamVR)    │ · SteamVR events    │
+                                                           └─────────┬──────────┘
+                                                                     │ user dirs only
+              ┌──────────────────────────────────────────────────────┼─────────────────────────────┐
+              ▼                                                      ▼                             ▼
+  ~/.config/frame-hand-tracking/                     ~/.local/share/umeframe-quick-panel-backup/   ~/.config/fht-qam/
+   handtracking.conf · driver.txt · fast_hands         manifest.json + files/ + marker            state.json · qam.log
+```
+
+**Injection**: UmeFrame has no QAM extension API, so the daemon connects to CEF debug port ≈8081 on every `valve.steam.gamepadui.barpopup` page and injects one front-end script. It clones the last native tab in `#QuickAccess-Menu [role=tablist]` (the `?` help tab), inserts `#fht-qam-tab` after it and adds its own wrapper (native wrapper class structure) under `#qam-scroll` holding a Shadow DOM panel. Only `fht-qam-*` prefixes are used, re-injection is idempotent, QAM re-renders are repaired automatically, and the fan panel is never touched.
+
+**State and actions**: the panel only calls the local HTTP API (`127.0.0.1:17872` `/api/state`, `/api/action`); the daemon is the only writer. Before modifying UmeFrame files the user must "Modify and Back Up Original Config": the files that may change plus a SHA-256 manifest go to a dedicated backup directory; restore/uninstall verify the hashes and restore the whole set; the marker is written only after a real change.
+
+**Single-hand features (source patches, rebuilt in user space)**:
+- Driver `driver_fht.cpp`: adds `controllers_with_hands_left/right` (Force / Permanently Enable), `hand_off_left/right` (Permanently Disable) and `force-hold-role` (a forced side keeps the hand's role even while the hand is lost, so the controller pointer never flickers).
+- Tracker `trackerd.cpp`: adds live `hand_off_left/right` keys OR-ed into `BackendInput::paused`; the disabled side gets no finder search, no model runs and no output in the umetrack/meta backend. Identical for CPU (ncnn/onnx) and NPU (cdsp_hmx). The panel's per-side permanent-disable writes both `driver.txt` and `handtracking.conf`.
+- Reinstall/upgrade of UmeFrame overwrites patched binaries; re-apply the patches to the new source and rebuild. Without the driver patch the panel degrades (per-side buttons disabled).
+
+**Anti-stuck protection (event-driven)**: runs once at daemon start and whenever the resident `busctl --user monitor org.freedesktop.systemd1` sees `steamvr.service ActiveState → active`: both permanent-enable switches reset; `fast_hands` 90 → official `fast_hands.sh set 60`. No polling and no UmeFrame file reads while the panel is closed (idle CPU ≈ 0). While the panel is open it reads state every 1.2 s; 90Hz greys out the mode controls (enforced in the backend too) and switching back to 60/Off restores them automatically.
+
+**Updates**: `check_update`/`update_install` use GitHub Releases or a LAN `update-feed`: semver compare, SHA-256 verification, safe extraction allowing only `VERSION` + `device/`, atomic replace of the program files and a service restart.
 
 ## Install (on the Frame, normal `steamos` user, no sudo)
 
@@ -70,37 +85,6 @@ Marker rules: written only after `set_master`, `force`, `set_perm_*` or `lang_sy
 - **Update**: check GitHub Releases / feed then install if newer (see below).
 - **Uninstall**: warning + confirmation; restores files (incl. language), clears marker, removes user service, program dir, state dir and backup dir.
 - Bottom small print: `Backup location: /home/steamos/.local/share/umeframe-quick-panel-backup/` and `v0.2.1 · by 无色之羽`.
-
-## UI scaling and in-panel dropdowns
-
-The panel is laid out for a 540 px-wide QAM pane and uniformly scaled to the real content wrapper (`transform: scale(k)`, k = wrapper width / 540, clamped 0.45–1.6, host size divided by k). The settings/dialog modals are sized against the scaled host (`max-height: 100%`), not `100vh`, so the top of the settings dialog (including the backup button) is always reachable; the small-pane case (380×555) is covered by a headless-Chrome test. The language and update-channel pickers are custom expandable lists inside the Shadow DOM.
-
-## Version gate and restart logic
-
-- UmeFrame version is read from `FHT_QAM_UME_VERSION` or candidate `VERSION` files (`~/.local/share/frame-hand-tracking[/share/frame-hand-tracking|/src]/VERSION`, `~/UmeFrame-NPU-Temp/VERSION`, `~/UmeFrame-latest-NPU-ready/VERSION`, `~/UmeFrame/VERSION`, …). If none is found it is `unknown` and treated as compatible.
-- Compatible regex: `^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$` — the official bundle `v1.2.0` and the NPU fork's `1.2.0+cdsp_hmx.6d7162` / `v1.2.0-cdsp_hmx.6d7162-qp1` (any 1.2.0 + suffix, NPU enabled) are accepted. Anything else shows the incompatible-version dialog (force-enable or permanently ignore; appears on every restart unless ignored).
-- With anti-stuck protection on, the checks are event-driven (no polling): ① at daemon start (boot / service restart); ② when the resident `busctl --user monitor org.freedesktop.systemd1` sees `steamvr_2eservice` `ActiveState → active` (SteamVR restart / new session). No fallback polling; if `busctl` is absent only the startup check runs. Action: both permanent-enable on → both off; `fast_hands` = 90 → `fast_hands.sh set 60`; toast notice.
-
-## Backup / restore / residual states
-
-| Case | Behaviour |
-| --- | --- |
-| First backup | Copy UmeFrame-owned files + snapshot + SHA-256 manifest (does not write marker) |
-| Normal modifying action | Marker written after success |
-| Restore | Validate manifest → restore files → clear marker → `modifiedApplied=false`; backup kept; UI `lang` untouched |
-| Plugin force-deleted, installed again | With residual backup: ask whether to restore (cancel closes the app; confirm restores and clears marker). Marker left without backup: "UmeFrame has already been modified, please reinstall UmeFrame" |
-| Uninstall | Restore files, clear marker, remove program/state/backup dirs |
-
-Snapshot = `umeLang`, per-side permanent flags, `umeframeHz`. Not in backup: panel UI, plugin state/logs, `lang`, lockout duration, protection flag.
-
-## Update channels
-
-- Settings offers **Stable** (releases without the pre-release flag) and **Beta** (including pre-releases). Versions are compared semver-style; no downgrade.
-- `check_update` uses the GitHub Releases API of `UPDATE_REPO_DEFAULT` (`wszyzs/umeframe-quick-panel`, override with `FHT_QAM_UPDATE_REPO`), or — if `~/.config/fht-qam/update-feed` exists (or `FHT_QAM_UPDATE_FEED` is set) — a LAN/self-hosted `update.json`:
-  `{"channels":{"stable":{"version":…,"file":…|"url":…,"sha256":…},"beta":{…}}}`. Relative `file` resolves against the feed URL.
-- `update_install`: download the tarball → verify SHA-256 (release asset digest or `update.json`) → extract only `VERSION` and `device/` (reject `..`, links) → atomically replace `fht_qamd.py`, `fht_qam.js`, `lang/`, `VERSION` in `~/.local/share/umeframe-quick-panel/` → restart `fht-qam.service` after 1 s. Backup/state/UmeFrame files are untouched.
-- Packaging: `python3 tools/make_release.py` → `dist/umeframe-quick-panel-<ver>.tar.gz`, `dist/update.json`, `dist/SHA256SUMS`.
-- Publishing: `GH_TOKEN_FILE=… python3 tools/publish.py [--prerelease]` (Git Data API pushes the whole tree, creates the `v<ver>` release and uploads assets), or push a `v*` tag to run `.github/workflows/release.yml` (tags with `-` become pre-releases → Beta).
 
 ## Single-hand features: driver / tracker patches
 

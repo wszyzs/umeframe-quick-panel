@@ -1,0 +1,33 @@
+﻿--- D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\daemon\trackerd.cpp
++++ D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\daemon\trackerd.cpp.patched
+@@ -366,6 +366,8 @@
+     std::mutex proc_cfg_m;          // config edits for the gesture settings (pinch, aim, dashboard) while running
+     Config proc_cfg = cfg;
+     std::atomic<bool> proc_cfg_changed{false};
++    // UmeFrame Quick Panel: hand_off_left/right (live) -> that side's tracker pipeline is skipped
++    std::atomic<uint8_t> hand_off_mask{static_cast<uint8_t>((cfg.get_bool("hand_off_left", false) ? 1 : 0) | (cfg.get_bool("hand_off_right", false) ? 2 : 0))};
+     std::atomic<int64_t> backend_us_total{0}, backend_us_max{0};
+     std::atomic<int64_t> latency_us_total{0}, latency_us_max{0}, arrive_us_total{0};
+     std::atomic<bool> backend_ready{false};
+@@ -578,7 +580,7 @@
+             // tracking runs, and no half-tracked hand shows up around the controller.
+             {
+                 uint8_t h = head_feed.controller_held();  // held, minus the hands to look for (controller resting)
+-                in.paused = pause_held ? static_cast<uint8_t>(h & 3 & ~(h >> wire::kHeldLookShift)) : 0;
++                in.paused = static_cast<uint8_t>((pause_held ? static_cast<uint8_t>(h & 3 & ~(h >> wire::kHeldLookShift)) : 0) | hand_off_mask.load());
+                 in.held = pause_held ? static_cast<uint8_t>(h & 3) : 0;
+             }
+             in.controller_valid = 0;
+@@ -1191,6 +1193,12 @@
+                 bool a = cfg.get_bool("enabled", true);
+                 if (a != armed) log(a ? "armed (enabled = 1): tracking hands" : "disarmed (enabled = 0): no hands until enabled = 1");
+                 armed = a;
++                {
++                    uint8_t off = static_cast<uint8_t>((cfg.get_bool("hand_off_left", false) ? 1 : 0) | (cfg.get_bool("hand_off_right", false) ? 2 : 0));
++                    uint8_t prev_off = hand_off_mask.exchange(off);
++                    if (off != prev_off)
++                        log("hand_off: left %s, right %s (disabled side(s): no finder, tracking or output)", (off & 1) ? "off" : "on", (off & 2) ? "off" : "on");
++                }
+                 out.configure(cfg, head_feed.pc_address());
+                 {
+                     std::lock_guard<std::mutex> l(proc_cfg_m);

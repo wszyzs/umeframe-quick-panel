@@ -340,6 +340,33 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(st["permanentEnableRight"])
         self.assertEqual(calls, [])
 
+
+    def test_perm_off_stops_tracker_side_via_handtracking_conf(self):
+        hand_before = self.conf()
+        self.apply()
+        self.do("set_perm_off", side="left", on=True)
+        c = self.panel._read_text(".config/frame-hand-tracking/handtracking.conf")
+        self.assertIn("hand_off_left = 1", c)
+        self.assertIn("hand_off_right = 0", c)
+        self.assertIn("# keep this comment", c)   # comments/other keys preserved
+        self.assertIn("enabled = 1", c)
+        self.do("set_perm_off", side="left", on=False)
+        c = self.panel._read_text(".config/frame-hand-tracking/handtracking.conf")
+        self.assertIn("hand_off_left = 0", c)
+        # both off -> master off, switches reset, tracker keys cleared
+        self.do("set_perm_off", side="left", on=True)
+        r = self.do("set_perm_off", side="right", on=True)
+        self.assertTrue(r["ok"], r)
+        c = self.panel._read_text(".config/frame-hand-tracking/handtracking.conf")
+        self.assertIn("enabled = 0", c)
+        self.assertIn("hand_off_left = 0", c)
+        self.assertIn("hand_off_right = 0", c)
+        self.do("set_master", on=True)
+        # restore brings the original handtracking.conf back byte-for-byte
+        r = self.do("restore")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.conf(), hand_before)
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()

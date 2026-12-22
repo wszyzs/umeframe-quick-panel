@@ -85,7 +85,8 @@
     "updateFailed": "Update failed",
     "updateAvailable": "Update available: v{v}",
     "upToDate": "You are on the latest version of this channel",
-    "backupPathLabel": "Backup location: {p}"
+    "backupPathLabel": "Backup location: {p}",
+    "netError": "Connection to the panel service failed"
   },
   "zh": {
     "docTitle": "摄像头手追 · UmeFrame QAM",
@@ -172,7 +173,8 @@
     "updateFailed": "更新失败",
     "updateAvailable": "有可用更新：v{v}",
     "upToDate": "当前渠道已是最新版本",
-    "backupPathLabel": "备份位置：{p}"
+    "backupPathLabel": "备份位置：{p}",
+    "netError": "连接面板服务失败"
   },
   "zh-Hant": {
     "docTitle": "攝影機手部追蹤 · UmeFrame QAM",
@@ -259,6 +261,7 @@
     "updateFailed": "更新失敗",
     "updateAvailable": "有可用更新：v{v}",
     "upToDate": "目前頻道已是最新版本",
-    "backupPathLabel": "備份位置：{p}"
+    "backupPathLabel": "備份位置：{p}",
+    "netError": "連線至面板服務失敗"
   }
 }

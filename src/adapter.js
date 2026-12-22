@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-3';
+  var QP_VERSION = '0.2.1-5';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -80,25 +80,44 @@
   }
 
   /* ------------------------------------------------------------------ API */
+  var reqSeq = 0, appliedSeq = 0, pollInFlight = false;
   function request(method, path, body, cb) {
+    var my = ++reqSeq;
     var opts = { method: method, headers: { 'Content-Type': 'application/json' }, cache: 'no-store' };
     if (body) opts.body = JSON.stringify(body);
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = null;
+    if (ctrl) {
+      opts.signal = ctrl.signal;
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000);
+    }
     fetch(API + path, opts).then(function (r) { return r.json(); }).then(function (data) {
+      if (timer) clearTimeout(timer);
       if (data && typeof data.now === 'number') skew = data.now - Date.now();
-      if (data && data.state) srv = data.state;
+      if (data && data.state && my >= appliedSeq) { srv = data.state; appliedSeq = my; }
       if (cb) cb(null, data);
       render();
     }).catch(function (err) {
+      if (timer) clearTimeout(timer);
       if (cb) cb(err);
     });
   }
-  function refresh(cb) { request('GET', '/api/state', null, cb); }
+  function refresh(cb) {
+    // Under lag, never pile up polls: one state request at a time.
+    if (pollInFlight) { if (cb) cb(new Error('busy')); return; }
+    pollInFlight = true;
+    request('GET', '/api/state', null, function (err, data) {
+      pollInFlight = false;
+      if (cb) cb(err, data);
+    });
+  }
   function act(action, payload, cb) {
     var body = { action: action };
     if (payload) for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
     request('POST', '/api/action', body, function (err, data) {
       if (err || (data && data.ok === false)) {
         if (data && data.error) toast(String(data.error));
+        else if (err && el) toast(t('netError'));
       }
       if (cb) cb(err, data);
     });
@@ -732,9 +751,24 @@
     return false;
   }
 
+  function bindTabHandlers(tab) {
+    if (tab._fhtBound) return;
+    tab._fhtBound = true;
+    tab.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      activate(true);
+    }, true);
+    tab.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault(); e.stopPropagation();
+        activate(true);
+      }
+    }, true);
+  }
+
   function buildTab(p) {
     var existing = document.getElementById(TAB_ID);
-    if (existing && existing.isConnected) { tabEl = existing; return; }
+    if (existing && existing.isConnected) { tabEl = existing; bindTabHandlers(existing); return; }
     var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).filter(function (t) { return t.id !== TAB_ID; });
     if (!tabs.length) return;
     var anchor = tabs[tabs.length - 1]; /* the "?" help tab */
@@ -754,23 +788,22 @@
       'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     if (svg) svg.outerHTML = ICON;
     else tab.insertAdjacentHTML('afterbegin', ICON);
-    tab.addEventListener('click', function (e) {
-      e.preventDefault(); e.stopPropagation();
-      activate(true);
-    }, true);
-    tab.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
-        e.preventDefault(); e.stopPropagation();
-        activate(true);
-      }
-    }, true);
+    bindTabHandlers(tab);
     anchor.parentNode.insertBefore(tab, anchor.nextSibling);
     tabEl = tab;
   }
 
   function buildPanel(p) {
     var existing = document.getElementById(PANEL_ID);
-    if (existing && existing.isConnected) { wrapperEl = existing; if (shadow && host.parentNode !== wrapperEl) wrapperEl.appendChild(host); return; }
+    if (existing && existing.isConnected) {
+      /* A stale/cloned wrapper may contain a host copy without a shadow root:
+       * drop such copies and re-attach our real host. */
+      var dups = existing.querySelectorAll('[id="' + HOST_ID + '"]');
+      for (var i = 0; i < dups.length; i++) if (dups[i] !== host && dups[i].parentNode) dups[i].parentNode.removeChild(dups[i]);
+      wrapperEl = existing;
+      if (shadow && host && host.parentNode !== wrapperEl) wrapperEl.appendChild(host);
+      return;
+    }
     initPanelDom();
     var w = document.createElement('div');
     w.id = PANEL_ID;

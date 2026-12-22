@@ -8,32 +8,40 @@
 目标页面是 QAM 所在的 `valve.steam.gamepadui.barpopup` overlay；注入脚本把标签克隆到 `#QuickAccess-Menu` 的 `?` 标签右侧、在 `#qam-scroll` 里加自己的内容 wrapper（与原生 wrapper 同 class 结构），面板 UI 放在其中的 Shadow DOM；面板状态交给用户级守护进程读写 **用户自己的** UmeFrame 配置文件。
 **不修改 `/opt/steamvr`、`/etc` 或任何系统文件**；不动 UmeFrame 程序本体；备份/还原/卸载全部带 SHA-256 校验。
 
-## 功能对照（交接文档 → 实现）
+## 原理展示
 
-| 交接文档 | 实现 |
-| --- | --- |
-| 主面板标题/副标题/无备份红字常驻 | `fht_qam.js` 内 Shadow DOM 面板；首启无备份自动打开设置，不再弹“无备份”弹窗 |
-| 主开关“摄像头手追”读实际状态、不持久化 | 读/写 `~/.config/frame-hand-tracking/handtracking.conf` 的 `enabled`（实时生效）；后端每次 `/api/state` 现读文件；关主开关时清空强制进度、重置并禁用“永久开启” |
-| 强制左/右/双手 | 双手：驱动 `controllers_with_hands = false`（限时，到点还原）。左/右：需驱动补丁的 `controllers_with_hands_<side> = false`；无补丁时置灰提示 |
-| 双手三击 + 3 段进度 0/3→3/3 + 果冻动画 | 前端三击累计，后端只认最终 `force` 动作，倒计时由守护进程执行（刷新/重开面板不丢） |
-| 屏蔽条 5s 默认、0 秒不保持选中 | `force {mode, endsAt, totalMs}`；0 秒直接拒绝建立强制 |
-| 状态卡：状态/后端/模型/服务 | 读 `handtracking.conf`（`umetrack_backbone`、`backend`、`umetrack_model`）+ `systemctl --user is-active fht-trackerd` |
-| 下滑首项“打开 UmeFrame” | `POST open_umeframe` 以用户会话启动 `~/.local/share/frame-hand-tracking/bin/fht_settings` |
-| 永久关闭 左/右，互斥、双开弹窗 | 写驱动 `hand_off_left/right = 0\|1`；双开 → 自动 `enabled = 0`、重置两开关、弹窗；旧状态在启动时同样处理 |
-| 永久开启 左/右，互斥、第二只手需二次确认 | 写 `controllers_with_hands_left/right = false`；待确认态（蓝圈+提示）纯前端，其它操作取消；主开关关时重置并禁用 |
-| 设置：修改并备份原配置（闪、成功隐藏） | `backup_apply`：先按 `TRACKED_FILES` 复制当前 UmeFrame 文件 + 哈希清单，再应用；无备份/未修改时按钮闪烁、红色双语警告随按钮显隐；已有备份再点覆盖 |
-| 门禁：无有效备份时除齿轮/修改/语言/打开 UmeFrame 外全部置灰 | 后端每个改 UmeFrame 的动作都校验 `modifiedApplied && backupExists && manifest_valid()`；前端同步置灰 |
-| 语言 `lang` 与 `umeLang` 分开；语言同步按钮 | `lang` 只存插件；`lang_sync` 时：English → 从备份恢复原始语言文件；中文 → `device/lang/zh`；繁中 → `device/lang/zh-Hant`（正宗台湾用语，见 §7） |
-| 还原：二级确认、只恢复 `umeLang` 不改 `lang`、清标记、保留备份 | `restore`：先校验清单哈希，全部成功才写；恢复文件与快照；`modifiedApplied=false`；保留备份；不删 UI 语言 |
-| 卸载：确认弹窗、先用备份恢复再移除插件 | `uninstall`：恢复 → 清标记 → 自删除 install 目录与 `~/.config/fht-qam`（含备份）并停用 user 服务 |
-| 防卡保护：默认开、3s 倒计时+3 次确认+果冻、关闭后 90Hz/双开不再自动处理 | `protectionDisabled` 持久化；守护进程启动时（即 SteamVR/设备重启后）执行：双永久开启→都关；`fast_hands` 为 90→调用官方 `fast_hands.sh set 60` |
-| 屏蔽时长 0–10s 滑块 / 0–60s 输入 clamp | `set_cooldown` 后端 clamp 0..60000ms |
-| 版本不兼容弹窗（中上英下、强制启用、每次重启提示、勾选永久忽略） | 读 `~/.local/share/frame-hand-tracking/VERSION`（兼容 `1.2.0`；未知视为兼容）；`ignoreVersionWarning` 持久化，未勾选每次启动弹 |
-| 备份只含 UmeFrame 一侧会被改的文件 | `handtracking.conf`、`driver.txt`、`fast_hands`、`bin/fht_settings`、`share/fht_settings/settings.rml`、`fonts/simhei.ttf`；不含 UI/日志/清单/`lang`/屏蔽时长/防卡状态 |
-| 标记只在备份后真正用了会改 UmeFrame 文件的功能才写 | `set_master` / `force` / `set_perm_*` / `lang_sync` 成功后才写 `~/.local/share/umeframe-quick-panel-backup/marker`；`backup_apply` 不写 |
-| 残留备份 / 已被修改 检测 | 启动状态计算 `residual`（marker+backup 且未 applied）/`damaged`（marker 且无 backup），对应弹窗与 `restore_residual` |
-| 持久化/不持久化清单 | 状态文件 `~/.config/fht-qam/state.json` 仅存交接文档 §4 列出的字段；主开关/强制模式/进度/待确认/弹窗不持久化 |
-| 与风扇面板互斥 | 只用自己前缀 `#fht-qam-root` / `window.__fhtQam` / `.fht-qam-*`，幂等注入、只插不删原生节点、不共享 timer/全局；不改风扇面板的服务/文件；检测到它时只写一行日志 |
+```text
+                      Steam Frame (SteamOS, 用户 steamos)
+┌────────────────────────────────────┐   CDP  ws://127.0.0.1:8081
+│ SteamVR GamepadUI · barpopup 页面   │◀──────────────────────────────┐
+│  #QuickAccess-Menu                  │                               │
+│   ├─ 原生标签 ····· ? (帮助)         │                     ┌─────────┴──────────┐
+│   ├─ #fht-qam-tab  (克隆 ? 标签)     │   HTTP  17872       │ fht_qamd.py         │
+│   └─ #fht-qam-panel (自己的 wrapper) │◀───────────────────▶│ 用户级 systemd 服务   │
+│        └─ Shadow DOM: 面板 UI        │                     │ · 状态机 / 动作 API   │
+└────────────────────────────────────┘                     │ · 备份 / 还原 / 标记   │
+                                                           │ · 更新渠道 / CDP 注入  │
+   busctl --user monitor ◀─── systemd 用户总线(SteamVR 启动) │ · SteamVR 事件监听     │
+                                                           └─────────┬──────────┘
+                                                                     │ 只读写用户目录
+              ┌──────────────────────────────────────────────────────┼─────────────────────────────┐
+              ▼                                                      ▼                             ▼
+  ~/.config/frame-hand-tracking/                     ~/.local/share/umeframe-quick-panel-backup/   ~/.config/fht-qam/
+   handtracking.conf · driver.txt · fast_hands         manifest.json + files/ + marker            state.json · qam.log
+```
+
+**注入**：官方无 QAM 扩展接口，守护进程通过 CEF 调试端口（≈8081）连所有 `valve.steam.gamepadui.barpopup` 页面，注入一份前端脚本；前端克隆 `#QuickAccess-Menu [role=tablist]` 的最后一个标签（`?`）插到其后，在 `#qam-scroll` 里用自己的 wrapper（同原生 wrapper class 结构）挂 Shadow DOM 面板。只用 `fht-qam-*` 前缀、幂等重注入、QAM 重绘自动补回；与风扇面板互不触碰。
+
+**状态与动作**：面板只调用本机 `127.0.0.1:17872` 的 `/api/state`、`/api/action`；守护进程是唯一改文件的一方。修改 UmeFrame 文件前必须先“修改并备份原配置”：把会被改的用户文件 + SHA-256 清单存到独立备份目录，还原/卸载按哈希校验后整批恢复；`marker` 只在真正改过文件后写。
+
+**单手功能（需源码补丁并重编，均在用户目录）**：
+- 驱动 `driver_fht.cpp`：新增 `controllers_with_hands_left/right`（强制/永久开启）、`hand_off_left/right`（永久关闭），以及 `force-hold-role`（强制侧在手暂时丢失时仍保持角色，手柄不抢、不闪射线）。
+- tracker `trackerd.cpp`：新增实时键 `hand_off_left/right`，并入 `BackendInput::paused` 位掩码——被禁用的一侧在 umetrack/meta 后端里**不做 finder 搜索、不跑跟踪模型、不输出**；与 CPU/NPU 后端无关，一份改动通用。面板“永久关闭左/右”会同时写 `driver.txt` 与 `handtracking.conf`。
+- 官方重装/升级覆盖后需重新打补丁并重编；未打驱动补丁时面板自动降级（单侧按钮置灰）。
+
+**防卡保护（重启事件驱动）**：守护进程启动时执行一次；运行中常驻 `busctl --user monitor org.freedesktop.systemd1`，收到 `steamvr.service` 的 `ActiveState → active` 即执行：双永久开启复位；`fast_hands` 为 90 时调用官方 `fast_hands.sh set 60`。不轮询、不读 UmeFrame 文件，空闲 CPU≈0。面板打开时每 1.2 秒读一次 state，检测到 90Hz 会把模式类控件置灰并在后端拒绝（切回 60/Off 自动恢复）。
+
+**更新**：`check_update`/`update_install` 走 GitHub Releases（或局域网 `update-feed`），semver 比较、SHA-256 校验、只允许包内 `VERSION`+`device/` 的安全解包、原子替换程序文件并重启服务。
 
 ## 安装（在 Steam Frame 上，普通 `steamos` 用户，无需 sudo）
 
@@ -136,10 +144,6 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 
 备份与 marker 放在 **`~/.local/share/umeframe-quick-panel-backup/`**（独立于程序目录和 `~/.config/fht-qam/` 状态目录，误删程序目录不会带走备份）。设置面板最下方（版本号上方）显示：`备份位置：/home/steamos/.local/share/umeframe-quick-panel-backup/`。旧版本放在 `~/.config/fht-qam/backup` 的备份会在启动时自动迁移过去。正常卸载在恢复文件并清 marker 后会连同备份目录一起删除（`uninstall.sh` / 面板内卸载一致）。
 
-## 界面缩放
-
-面板按 540px 设计宽度排版；注入 QAM 后按真实内容 wrapper 的宽度等比缩放（`transform: scale(k)`，k = wrapper宽/540，限制 0.45–1.6），不改变设计布局，不再把字号/行压扁挤在一起；QAM 尺寸变化时自动重算。
-
 ## 强制一侧手追时不再闪手柄射线（驱动补丁追加）
 
 官方驱动在手暂时丢失（手出视野/追踪抖动/`no_data`>3s）时会把该侧角色还给手柄，即使 `controllers_with_hands_<side> = false` 也一样，于是手柄射线每隔几秒冒一次。`apply_perhand.py` 追加 `force-hold-role`：强制/永久开启的一侧在生效期间即使手丢失也保持手设备角色；强制到期或关闭永久开启后恢复正常，`hand_off_<side> = 1`（永久关闭）仍优先。需重新编译并安装驱动（见 device/patch/README.md）。
@@ -151,34 +155,6 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 - 判定正则：`^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$`；不匹配的版本会弹“不兼容的 UmeFrame 版本”提示（可强制启用/勾选永久忽略）。
 - 以上与推理后端无关：CPU（`ncnn_int8`/`onnx`）和 NPU（`cdsp_hmx`）共用同一份快捷面板逻辑，不需要为 NPU 单独适配或单独构建；
   驱动补丁与 tracker 补丁也只看源码版本（1.2.0 系列），与后端无关。
-
-## 更新渠道（Stable / Beta）
-
-面板设置里新增 **更新渠道**：
-
-| 渠道 | 对应 GitHub Release | 说明 |
-| --- | --- | --- |
-| **Stable**（默认） | 正常发布（非 pre-release） | 只收稳定版 |
-| **Beta** | 勾了 pre-release 的发布（tag 形如 `v0.2.1-beta.1`） | 连同预发布一起收，取版本号最高的一个 |
-
-* “更新”按钮现在是真的更新：`check_update` 调 GitHub Releases API（仓库默认 `UPDATE_REPO_DEFAULT`，可用环境变量 `FHT_QAM_UPDATE_REPO=owner/repo` 覆盖，也在 `state.json` 之外可配），按当前渠道挑版本、和已安装版本做 semver 比较；有新版本时下载 `umeframe-quick-panel-<ver>.tar.gz`，**先校验 SHA-256**（GitHub Release asset 的 digest，缺失则读 release 里的 `update.json`），再安全解包（只允许 `VERSION` 与 `device/`，拒绝路径穿越/链接），原子替换 `~/.local/share/umeframe-quick-panel/` 里的 `fht_qamd.py`、`fht_qam.js`、`lang/` 和 `VERSION`，最后重启用户级 `fht-qam.service`。备份在 `~/.local/share/umeframe-quick-panel-backup/`（marker 同目录）、状态在 `~/.config/fht-qam/`，更新不会碰它们，也不会碰 UmeFrame 文件。
-* 检查结果显示在设置面板版本号上方：`Update available: vX` / `You are on the latest version of this channel`；无更新时点更新只提示已是最新。
-* 打包：`python3 tools/make_release.py` 生成 `dist/umeframe-quick-panel-<ver>.tar.gz`、`dist/update.json`、`dist/SHA256SUMS`。
-* 发布：`GH_TOKEN=... python3 tools/publish.py`（或 `--prerelease` 发 beta）：用 Git Data API 提交全部源码到 `main`，创建 `v<ver>` Release 并上传 tarball / `update.json` / `SHA256SUMS`；`UPDATE_REPO_DEFAULT` 会自动改成发布账号。推一个 `v*` tag 也会触发 `.github/workflows/release.yml` 自动打包发布（tag 带 `-` 自动标 pre-release → Beta 渠道）。
-* 本地测试：`tests/test_daemon.py` 覆盖版本比较、双渠道选择、draft/prerelease 过滤、digest/update.json 校验、安装（文件替换、VERSION 更新、update.tmp 清理）、错误校验和与路径穿越拒绝。
-
-
-**仓库与发布**：<https://github.com/wszyzs/umeframe-quick-panel> ・
-稳定版 Release <https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.2.0> ・
-Beta 预发布 <https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.2.1-beta.1>（同代码，仅版本号不同，用于验证 Beta 渠道）。
-
-真机验证（Frame 10.35.78.1，无外网）：通过 `~/.config/fht-qam/update-feed` 指向局域网 `update.json`（格式见上），
-在面板/API 切到 Beta → `check_update` 找到 0.2.1-beta.1 → `update_install` 下载并校验 SHA-256 → 替换 `~/.local/share/umeframe-quick-panel/`
-并自动重启服务，`/api/state.version` 变为 `0.2.1-beta.1`；切回 Stable 后因已装版本更高显示“已是最新”，不降级。
-设备当前无外网 DNS（仅 10.35.78.0/24 AP 网段），默认走 GitHub API 的检查会报名称解析失败；联网后或配置 LAN feed 即可。
-
-
-**性能约定**：面板打开时前端每 1.2 秒请求一次 `/api/state`（此时读 `fast_hands`、配置等小文件）；面板关闭后守护进程不读 UmeFrame 文件、不轮询 `systemctl`；唯一的后台定时器只比较内存里的强制到期时间戳，强制创建/结束时立即唤醒。运行中把 UmeFrame 切到 90Hz 就随它去——不会自动干预，只有下次重启才由防卡保护把 90 降回 60；面板打开期间检测到 90Hz 会把模式类控件置灰并拒绝后端操作，切回 60/Off 自动恢复。
 
 ## 目录
 
@@ -280,11 +256,9 @@ sh install.sh
 
 ### 8. 更新渠道
 
-- GitHub 仓库：<https://github.com/wszyzs/umeframe-quick-panel>；Stable 取最新非预发布 Release，Beta 取最新（含预发布）Release；按 semver 比较（`v0.2.1 > v0.2.1-beta.1 > v0.2.0`），不降级。
-- `check_update` 默认查 GitHub Releases API（`UPDATE_REPO_DEFAULT`，可用环境变量 `FHT_QAM_UPDATE_REPO` 覆盖）；若存在 `~/.config/fht-qam/update-feed`（一行 URL）或环境变量 `FHT_QAM_UPDATE_FEED`，则改用该 feed 的 `update.json`（`{"channels":{"stable":{...},"beta":{...}}}`，条目含 `version`、`file`/`url`、`sha256`）。设备没有外网时可指向局域网 HTTP 服务。
-- `update_install`：下载 `umeframe-quick-panel-<ver>.tar.gz` → 校验 SHA-256（release asset digest 或 update.json）→ 仅允许包内 `VERSION` 与 `device/` 且拒绝 `..`/链接 → 原子替换安装目录下的 `fht_qamd.py`、`fht_qam.js`、`lang/`、`VERSION` → 1 秒后 `systemctl --user restart fht-qam.service`。不碰备份、状态、UmeFrame 文件。
-- 打包：`python3 tools/make_release.py` → `dist/umeframe-quick-panel-<ver>.tar.gz`、`dist/update.json`、`dist/SHA256SUMS`。
-- 发布：`GH_TOKEN_FILE=… python3 tools/publish.py`（`--prerelease` 发 Beta）或推 `v*` tag 触发 `.github/workflows/release.yml`。
+- 设置里选 **Stable**（只收正式 Release）或 **Beta**（含预发布）；点“更新”会查 GitHub Releases（`wszyzs/umeframe-quick-panel`），有新版则下载 tarball、校验 SHA-256、安全解包并替换程序文件后重启服务，不降级。
+- 设备无外网时可在 `~/.config/fht-qam/update-feed` 写一行局域网 `update.json` 地址（`{"channels":{"stable":{...},"beta":{...}}}`，条目含 `version`/`file` 或 `url`/`sha256`）。
+- 发布：`python3 tools/make_release.py` 打包到 `dist/`，`GH_TOKEN_FILE=… python3 tools/publish.py` 推源码 + Release；推 `v*` tag 会触发 Actions 自动发布（带 `-` 的 tag 进 Beta）。
 
 ### 9. 驱动 / tracker 补丁（单侧功能）
 

@@ -850,6 +850,33 @@ class QuickPanel:
             text = set_conf(text, k, v)
         atomic_write_text(p, text, 0o644)
 
+    def _apply_tracker_keys(self):
+        """handtracking.conf hand_off_left/right: the tracker skips that side's finder/tracking entirely."""
+        if not self.ume_installed():
+            return
+        p = self.ume_cfg / "handtracking.conf"
+        if not p.is_file():
+            return
+        st = self.state()
+        desired = {
+            "hand_off_left": "1" if st["permanentOffLeft"] else "0",
+            "hand_off_right": "1" if st["permanentOffRight"] else "0",
+        }
+        try:
+            text = p.read_text(encoding="utf-8")
+        except Exception:
+            return
+        conf = parse_conf(text)
+        any_flag = bool(st["permanentOffLeft"] or st["permanentOffRight"])
+        present = any(k in conf for k in desired)
+        if not any_flag and not present:
+            return  # never touched this file for hand_off: leave original bytes alone
+        if all(conf.get(k) == v for k, v in desired.items()):
+            return
+        for k, v in desired.items():
+            text = set_conf(text, k, v)
+        atomic_write_text(p, text, 0o644)
+
     def _apply_side_keys(self, perhand: bool = None):
         """Write the persisted per-hand state (perm-off / perm-on) plus active force."""
         st = self.state()
@@ -894,6 +921,7 @@ class QuickPanel:
         st["force"] = None
         self.save_state()
         self._apply_side_keys()
+        self._apply_tracker_keys()
         self._force_wake.set()
 
     # ---------------- marker
@@ -1081,6 +1109,7 @@ class QuickPanel:
         st["backupSnapshot"] = snapshot
         # first apply: no per-hand flag changes, keep driver keys consistent
         self._apply_side_keys()
+        self._apply_tracker_keys()
         return {"hadBackup": had_backup}
 
     def act_set_master(self, payload):
@@ -1101,6 +1130,7 @@ class QuickPanel:
             st["permanentEnableRight"] = False
             st["force"] = None
             self._apply_side_keys()
+            self._apply_tracker_keys()
         else:
             if self.service_state() != "running":
                 self._run(["systemctl", "--user", "start", "fht-trackerd"], timeout=15)
@@ -1131,6 +1161,7 @@ class QuickPanel:
             return {}
         st["force"] = {"mode": side, "endsAt": int(time.time() * 1000) + ms, "totalMs": ms}
         self._apply_side_keys()
+        self._apply_tracker_keys()
         self.mark()
         self._force_wake.set()
         return {}
@@ -1161,6 +1192,7 @@ class QuickPanel:
             st["force"] = None
             st["popupBothOff"] = True
         self._apply_side_keys()
+        self._apply_tracker_keys()
         self.mark()
         return {}
 
@@ -1183,6 +1215,7 @@ class QuickPanel:
         else:
             st["permanentEnable" + cap] = False
         self._apply_side_keys()
+        self._apply_tracker_keys()
         self.mark()
         return {}
 
@@ -1500,6 +1533,7 @@ class QuickPanel:
                 if st.get("force") and st["force"]["endsAt"] <= int(time.time() * 1000):
                     st["force"] = None
                 self._apply_side_keys()
+                self._apply_tracker_keys()
             self.save_state()
 
     def apply_restart_protection(self, async_fh=False):
@@ -1532,6 +1566,7 @@ class QuickPanel:
                 changed = True
             if changed:
                 self._apply_side_keys()
+                self._apply_tracker_keys()
                 self.save_state()
                 log.info("anti-stuck protection applied on restart")
             return changed
