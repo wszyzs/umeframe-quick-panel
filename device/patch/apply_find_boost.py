@@ -5,15 +5,17 @@ The panel daemon writes "<mask> <ms>\\n" to ~/.config/fht-qam/find-events.fifo w
 Force Left/Right/Both is pressed (mask: 1 left, 2 right, 3 both; ms 1500).
 fht-trackerd listens on that FIFO (blocking read, no polling), and for the
 window passes BackendInput::boost to the umetrack/meta backend:
-  * the boosted side(s) are searched for at most every 60 ms (about every 2nd
+  * the boosted side(s) are searched for at most every 35 ms (about every
     camera frame at 30 fps) instead of waiting search_interval_ms (1000 ms) /
-    reacquire (125 ms) / held (500 ms) / idle (100 ms) pacing;
+    reacquire (125 ms) / held (500 ms) / idle (100 ms) pacing, and rejected
+    detector seeds are re-verified every 60 ms instead of 140-400 ms;
   * umetrack_half_rate no longer skips frames for the boosted side, so the hand
     is tracked on every camera frame while it is being acquired.
-60 ms is the chosen balance: worst-case detect latency after the button press
-is ~2 frames (≈66 ms + one finder pass ~20-60 ms) instead of up to ~1 s, while
-the finder runs at most ~16 times/s for 1.5 s (only if a boosted hand is still
-missing) so the normal tracking frames do not stutter.
+35 ms is the chosen balance: roughly one finder pass per camera frame while the
+boost window lasts, so worst-case acquisition after the button press is ~1 frame
++ one finder pass (~11-20 ms, it runs on the unpinned background thread) instead
+of up to ~1 s. The finder runs at most ~30 times/s for 1.5 s and only while the
+boosted side is still missing, which does not stall the tracking frames.
 
 Usage:
   python3 apply_find_boost.py /path/to/UmeFrame-main   # source tree root
@@ -109,6 +111,8 @@ def patch_trackerd(text):
         "                const int64_t qp_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(\n"
         "                    std::chrono::steady_clock::now().time_since_epoch()).count();\n"
         "                in.boost = (qp_now_ms < qp_boost_until_ms.load()) ? qp_boost_mask.load() : 0;\n"
+        "                // find the boosted side even if a controller is held in it (pause_when_controllers_active)\n"
+        "                if (in.boost) in.paused = static_cast<uint8_t>(in.paused & ~in.boost);\n"
         "            }\n",
         "boost-input",
     )
@@ -125,17 +129,26 @@ def patch_umetrack(text):
         "                steady_now) {\n",
         "boost-half-rate",
     )
-    # search pacing: boosted missing sides are looked for at most every 60 ms
+    # rejected detector seeds are re-verified much sooner inside a boost window
+    text = rep(
+        text,
+        "        const auto verify_interval = std::chrono::milliseconds(check_last_pose ? 300 : directed ? 140 : quiet ? 1500 : 400);\n",
+        "        auto verify_interval = std::chrono::milliseconds(check_last_pose ? 300 : directed ? 140 : quiet ? 1500 : 400);\n"
+        "        // UmeFrame Quick Panel find boost: re-check a rejected seed quickly for the boosted side\n"
+        "        if (in.boost & missing) verify_interval = std::min(verify_interval, std::chrono::milliseconds(60));\n",
+        "boost-verify",
+    )
+    # search pacing: boosted missing sides are looked for at most every 35 ms
     text = rep(
         text,
         "        if (burst) interval = std::min(interval, 60.0);\n"
         "        const bool search = free_side && (urgent || (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval));\n",
         "        if (burst) interval = std::min(interval, 60.0);\n"
         "        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted\n"
-        "        // missing side(s) about every 2nd 30 fps camera frame instead of the normal pacing. 60 ms keeps\n"
-        "        // worst-case acquisition to ~2 frames + one finder pass while the finder runs at most ~16x/s.\n"
+        "        // missing side(s) about every camera frame instead of the normal pacing. 35 ms keeps\n"
+        "        // worst-case acquisition to ~1 frame + one finder pass; the finder is capped at ~30x/s.\n"
         "        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;\n"
-        "        if (qp_boost_missing) interval = std::min(interval, 60.0);\n"
+        "        if (qp_boost_missing) interval = std::min(interval, 35.0);\n"
         "        const bool qp_boost_due = qp_boost_missing &&\n"
         "            (last_search_ == Clock::time_point{} || since >= interval);\n"
         "        const bool search = free_side && (urgent || qp_boost_due ||\n"

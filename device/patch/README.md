@@ -88,7 +88,7 @@ grep -c hand_off_left $HOME/.local/share/frame-hand-tracking/driver/fht/bin/linu
 ### 强制按钮找手加速（apply_find_boost.py）
 
 `apply_find_boost.py <源码根目录>` 给 `backend.h`（`BackendInput::boost`）、`trackerd.cpp`（FIFO 监听线程 + 填 `boost`）和
-`umetrack_backend.cpp`（缺失侧查找间隔 60 ms、取消 half-rate 隔帧）打补丁。面板点强制左/右/双手时守护进程写
+`umetrack_backend.cpp`（缺失侧查找间隔 35 ms、复核间隔 60 ms、取消 half-rate 隔帧、窗口内忽略 pause_when_controllers_active）打补丁。面板点强制左/右/双手时守护进程写
 `find-events.fifo`（mask 1=左 2=右 3=双手，1500 ms）。选择 **60 ms** 的原因：30 fps 下约每 2 帧一次，最坏约 2 帧 + 一次
 finder（~20–60 ms）就能找到手，而 1.5 秒内最多约 16 次 finder，且只在该侧仍缺失时才查，不会让正常手追帧掉帧；
 现有 `umetrack_reacquire_ms=125` 只在“已有一只手、找另一只”的路径生效，空闲/手持手柄路径可能到 500–1000 ms，所以 boost 统一按 60 ms。

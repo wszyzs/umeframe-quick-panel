@@ -41,7 +41,7 @@
 
 **防卡保护（重启事件驱动）**：守护进程启动时执行一次；运行中常驻 `busctl --user monitor org.freedesktop.systemd1`，收到 `steamvr.service` 的 `ActiveState → active` 即执行：双永久开启复位；`fast_hands` 为 90 时调用官方 `fast_hands.sh set 60`。不轮询、不读 UmeFrame 文件，空闲 CPU≈0。面板打开时每 1.2 秒读一次 state，检测到 90Hz 会把模式类控件置灰并在后端拒绝（切回 60/Off 自动恢复）。
 
-**强制按钮的找手加速（find boost）**：点强制左/右/双手时守护进程向 `~/.config/fht-qam/find-events.fifo` 写 `"<mask> 1500"`，打过 `apply_find_boost.py` 补丁的 tracker 阻塞读该 FIFO，1.5 秒内把指定侧 `BackendInput::boost` 置位：缺失的该侧查找间隔降到 **60 ms（约每 2 帧，30fps 下最多约 16 次/秒）** 并取消该侧 half-rate 隔帧，把最坏找手时间从（1000/500/125 ms 档）压到约 2 帧 + 一次 finder；只在该侧仍缺失时才查，1.5 秒后自动回原节奏，仅在 umetrack/meta 后端生效（MediaPipe-only 后端不加速）。
+**强制按钮的找手加速（find boost）**：点强制左/右/双手时守护进程向 `~/.config/fht-qam/find-events.fifo` 写 `"<mask> 1500"`，打过 `apply_find_boost.py` 补丁的 tracker 阻塞读该 FIFO，1.5 秒内把指定侧 `BackendInput::boost` 置位：缺失的该侧查找间隔降到 **35 ms（约每帧，最多约 30 次/秒）**、被拒候选复核间隔从 140–400 ms 降到 60 ms、取消该侧 half-rate 隔帧，并在窗口内忽略 `pause_when_controllers_active`（手柄握在手里也去找这只手）；最坏找手约 1 帧 + 一次 finder；只在该侧仍缺失时才查，1.5 秒后回原节奏，仅在 umetrack/meta 后端生效（MediaPipe-only 后端不加速）。
 
 **PC 串流会话事件**：Frame 驱动在 `kPcStreaming` 边沿写 `stream.state` + FIFO；守护进程 `stream_listener` 阻塞读 FIFO，开始时挂起强制/永久开启并快照，结束时恢复；守护进程中途重启会用 `stream.state` 对账。
 
@@ -244,7 +244,7 @@ sh install.sh
 
 - **Camera Hand Tracking / 摄像头手追**（主开关）：读/写 `handtracking.conf` 的 `enabled`（1=开，0=暂停），实时生效，不持久化到面板状态。关闭时自动清空强制进度、重置并禁用“永久开启”。重新打开且 `fht-trackerd` 未运行时，会用 `systemctl --user start fht-trackerd` 拉起。
 - **Force Tracking（强制手追）**：
-  - `Force Left` / `Force Right`（需驱动补丁）：写 `driver.txt` 的 `controllers_with_hands_left/right = false`，该侧手优先于手柄，持续“屏蔽手柄输入时长”后自动还原；补丁版驱动在强制期间即使手暂时丢失也保持该侧角色，因此不会闪手柄射线。点下按钮时还会触发 1.5 秒找手加速（见“原理展示”）——指定侧查找间隔临时降到 60 ms、取消隔帧。
+  - `Force Left` / `Force Right`（需驱动补丁）：写 `driver.txt` 的 `controllers_with_hands_left/right = false`，该侧手优先于手柄，持续“屏蔽手柄输入时长”后自动还原；补丁版驱动在强制期间即使手暂时丢失也保持该侧角色，因此不会闪手柄射线。点下按钮时还会触发 1.5 秒找手加速（见“原理展示”）——指定侧查找间隔临时降到 35 ms（约每帧）、复核间隔 60 ms、取消隔帧，并在窗口内忽略“手柄在手暂停该侧”的限制。
   - `Force Both`（三击）：三击后 `controllers_with_hands = false`（无驱动补丁）或左右同时按侧写（有补丁）；按钮显示 0/3→3/3 三段进度与果冻动画；屏蔽期间倒计时条显示剩余秒数并禁用所有强制按钮；到时由守护进程自动还原（刷新/重开面板不丢）。
   - 0 秒屏蔽不建立强制；永久关闭那侧 / 主开关关闭时对应强制按钮禁用。
 - **Controller input lockout / 屏蔽手柄输入**：显示剩余秒数与进度条，默认 5 秒，可在设置里 0–60 秒（滑块 0–10s，输入框 0–60s）。

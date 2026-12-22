@@ -100,10 +100,10 @@
          if (burst) interval = std::min(interval, 60.0);
 -        const bool search = free_side && (urgent || (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval));
 +        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted
-+        // missing side(s) about every 2nd 30 fps camera frame instead of the normal pacing. 60 ms keeps
-+        // worst-case acquisition to ~2 frames + one finder pass while the finder runs at most ~16x/s.
++        // missing side(s) about every camera frame instead of the normal pacing. 35 ms keeps
++        // worst-case acquisition to ~1 frame + one finder pass; the finder is capped at ~30x/s.
 +        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;
-+        if (qp_boost_missing) interval = std::min(interval, 60.0);
++        if (qp_boost_missing) interval = std::min(interval, 35.0);
 +        const bool qp_boost_due = qp_boost_missing &&
 +            (last_search_ == Clock::time_point{} || since >= interval);
 +        const bool search = free_side && (urgent || qp_boost_due ||
