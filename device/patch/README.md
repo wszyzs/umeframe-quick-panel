@@ -84,3 +84,11 @@ grep -c hand_off_left $HOME/.local/share/frame-hand-tracking/driver/fht/bin/linu
 `~/.config/fht-qam/stream.state`（`1`/`0`）并向 `~/.config/fht-qam/stream-events.fifo` 写一行。面板守护进程用阻塞读监听 FIFO
 （零轮询）：PC 串流开始时临时挂起“强制/永久开启”（保存快照，驱动键回到 `controllers_with_hands_* = true`，让手柄在 Steam Link
 建 PC 设备时占住角色），串流结束时恢复；守护进程重启时用 `stream.state` 对账。串流期间面板置灰并拒绝这两类操作。
+
+### 强制按钮找手加速（apply_find_boost.py）
+
+`apply_find_boost.py <源码根目录>` 给 `backend.h`（`BackendInput::boost`）、`trackerd.cpp`（FIFO 监听线程 + 填 `boost`）和
+`umetrack_backend.cpp`（缺失侧查找间隔 60 ms、取消 half-rate 隔帧）打补丁。面板点强制左/右/双手时守护进程写
+`find-events.fifo`（mask 1=左 2=右 3=双手，1500 ms）。选择 **60 ms** 的原因：30 fps 下约每 2 帧一次，最坏约 2 帧 + 一次
+finder（~20–60 ms）就能找到手，而 1.5 秒内最多约 16 次 finder，且只在该侧仍缺失时才查，不会让正常手追帧掉帧；
+现有 `umetrack_reacquire_ms=125` 只在“已有一只手、找另一只”的路径生效，空闲/手持手柄路径可能到 500–1000 ms，所以 boost 统一按 60 ms。

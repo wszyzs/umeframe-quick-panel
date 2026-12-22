@@ -418,6 +418,30 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(st["streaming"])
         self.assertTrue(st["permanentEnableLeft"])
 
+
+    def test_force_signals_find_boost(self):
+        self.apply()
+        calls = []
+        self.panel._signal_find_boost = lambda mask, ms=1500: calls.append((mask, ms))
+        self.do("set_cooldown", sec=5)
+        r = self.do("force", side="left")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(calls, [(1, 1500)])
+        self.panel._end_force()
+        r = self.do("force", side="right")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(calls[-1], (2, 1500))
+        self.panel._end_force()
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(calls[-1], (3, 1500))
+        self.panel._end_force()
+        # zero cooldown never signals
+        self.do("set_cooldown", sec=0)
+        n = len(calls)
+        self.do("force", side="both")
+        self.assertEqual(len(calls), n)
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()

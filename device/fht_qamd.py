@@ -1143,6 +1143,21 @@ class QuickPanel:
                 self._service_cache = (0.0, "stopped")
         return {}
 
+    def _signal_find_boost(self, mask: int, ms: int = 1500):
+        """Ask the (patched) tracker to search the forced side(s) every ~60 ms for `ms`.
+
+        mask: 1 left, 2 right, 3 both. Tracker listens on find-events.fifo; if the
+        tracker is not patched the FIFO does not exist and this is a silent no-op.
+        """
+        try:
+            fd = os.open(str(self.qp_cfg / "find-events.fifo"), os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                os.write(fd, ("%d %d\n" % (mask, ms)).encode())
+            finally:
+                os.close(fd)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("find boost fifo not available: %s", exc)
+
     def act_force(self, payload):
         self._require_modify()
         self._reject_in_90hz()
@@ -1171,6 +1186,9 @@ class QuickPanel:
         self._apply_side_keys()
         self._apply_tracker_keys()
         self.mark()
+        mask = {"left": 1, "right": 2, "both": 3}.get(side, 0)
+        if mask:
+            self._signal_find_boost(mask, 1500)
         self._force_wake.set()
         return {}
 

@@ -1,0 +1,113 @@
+﻿--- D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\backends\backend.h
++++ D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\backends\backend.h.patched
+@@ -53,6 +53,7 @@
+     bool head_valid = false;          // false: no head poses (head is identity; work head-relative)
+     uint8_t paused = 0;               // bit 0 left, bit 1 right: holding a controller, so don't track or look for it
+     uint8_t held = 0;                 // the same, including a controller resting in the hand (paused or not)
++    uint8_t boost = 0;                // UmeFrame Quick Panel find boost: bit 0 left, bit 1 right (force-find now)
+     // Positions (tracking space, like head) of the controllers in paused hands, when known: finds there are the
+     // hand holding it, often labeled as the other side.
+     uint8_t controller_valid = 0;
+--- D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\daemon\trackerd.cpp
++++ D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\daemon\trackerd.cpp.patched
+@@ -31,6 +31,50 @@
+ #include <thread>
+ #include <utility>
+ #include <vector>
++
++#include <atomic>
++#include <cerrno>
++#ifndef _WIN32
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++// UmeFrame Quick Panel: find boost. The panel daemon writes "<mask> <ms>\n" to
++// ~/.config/fht-qam/find-events.fifo when Force Left/Right/Both is pressed.
++static std::atomic<uint8_t> qp_boost_mask{0};
++static std::atomic<int64_t> qp_boost_until_ms{0};
++static void qp_find_boost_thread() {
++    const char* home = std::getenv("HOME");
++    if (!home || !*home) return;
++    std::string dir = std::string(home) + "/.config/fht-qam";
++    std::string fifo = dir + "/find-events.fifo";
++    ::mkdir(dir.c_str(), 0755);
++    ::mkfifo(fifo.c_str(), 0600);
++    int fd = ::open(fifo.c_str(), O_RDWR);  // blocking reads; keeps a reader end present
++    if (fd < 0) return;
++    char buf[128];
++    std::string acc;
++    while (true) {
++        ssize_t n = ::read(fd, buf, sizeof(buf));
++        if (n < 0) { if (errno == EINTR) continue; break; }
++        if (n == 0) continue;
++        acc.append(buf, static_cast<size_t>(n));
++        size_t nl;
++        while ((nl = acc.find('\n')) != std::string::npos) {
++            std::string line = acc.substr(0, nl);
++            acc.erase(0, nl + 1);
++            unsigned m = 0; long long ms = 0;
++            if (std::sscanf(line.c_str(), "%u %lld", &m, &ms) == 2 && m && ms > 0) {
++                ms = std::min<long long>(ms, 5000);
++                int64_t until = std::chrono::duration_cast<std::chrono::milliseconds>(
++                                    std::chrono::steady_clock::now().time_since_epoch()).count() + ms;
++                qp_boost_mask.store(static_cast<uint8_t>(m & 3));
++                qp_boost_until_ms.store(until);
++                std::fprintf(stderr, "fht-trackerd: find_boost: sides mask %u for %lld ms\n", m & 3, ms);
++            }
++        }
++    }
++}
++#endif
+ 
+ #include "backends/backend.h"
+ #include "common/active_model.h"
+@@ -379,6 +423,9 @@
+     Pacing pace_send, pace_capture;
+     CpuWatch cpu_watch;   // under pace_m: core and clock of each tracking frame
+     BatteryWatch battery;
++#ifndef _WIN32
++    std::thread(qp_find_boost_thread).detach();
++#endif
+     std::thread worker([&] {
+         // Tracking on the fast cores (tracker_cpus); the model's threads, made when the backend starts, stay with it.
+         log("tracking runs on %s", place_tracking_thread(cfg.get_string("tracker_cpus", "auto")).c_str());
+@@ -581,6 +628,11 @@
+                 in.paused = pause_held ? static_cast<uint8_t>(h & 3 & ~(h >> wire::kHeldLookShift)) : 0;
+                 in.held = pause_held ? static_cast<uint8_t>(h & 3) : 0;
+             }
++            {
++                const int64_t qp_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                    std::chrono::steady_clock::now().time_since_epoch()).count();
++                in.boost = (qp_now_ms < qp_boost_until_ms.load()) ? qp_boost_mask.load() : 0;
++            }
+             in.controller_valid = 0;
+             for (int k = 0; k < 2; ++k)
+                 if ((in.paused & (1 << k)) && head_feed.controller_pos(k, in.controller[k]))
+--- D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\backends\umetrack\umetrack_backend.cpp
++++ D:\workingarea\release\UmeFrame-latest-NPU-6d7162-20261222\source\src\backends\umetrack\umetrack_backend.cpp.patched
+@@ -534,7 +534,7 @@
+             // Not while Meta's gesture model runs and the thumb is near the index: a tap or swipe starts with small
+             // movements (under the finger threshold), and the model wants every frame (as resting hands, below).
+             bool gesture_ready = mg_.active() && thumb_to_index_mm(t.mp) <= std::max(low_thumb_mm_, 1.0f);
+-            if (settled && half_rate_ && !gesture_ready && t.sigma > 0 && t.sigma < confident_sigma_ &&
++            if (settled && half_rate_ && !(in.boost & (1u << s)) && !gesture_ready && t.sigma > 0 && t.sigma < confident_sigma_ &&
+                 steady_now) {
+                 t.skip = true;
+                 ++t.skip_run;
+@@ -1134,7 +1134,15 @@
+         if (after_find_s_ > 0 && std::chrono::duration<double>(now - last_seed_).count() < after_find_s_)
+             interval = std::min(interval, after_find_ms_);
+         if (burst) interval = std::min(interval, 60.0);
+-        const bool search = free_side && (urgent || (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval));
++        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted
++        // missing side(s) about every 2nd 30 fps camera frame instead of the normal pacing. 60 ms keeps
++        // worst-case acquisition to ~2 frames + one finder pass while the finder runs at most ~16x/s.
++        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;
++        if (qp_boost_missing) interval = std::min(interval, 60.0);
++        const bool qp_boost_due = qp_boost_missing &&
++            (last_search_ == Clock::time_point{} || since >= interval);
++        const bool search = free_side && (urgent || qp_boost_due ||
++            (!qp_boost_missing && (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval)));
+         // A settled pair often needs no background work. Allocate the job only when work is due.
+         if (search) {
+             job = std::make_unique<BgJob>();
