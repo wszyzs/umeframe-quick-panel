@@ -34,6 +34,12 @@ from pathlib import Path
 VERSION = "0.2.0"
 UPDATE_REPO_DEFAULT = "wszyzs/umeframe-quick-panel"
 DEFAULT_PORT = 17872
+# Supported UmeFrame versions. Base 1.2.0, with an optional suffix:
+#   official  https://github.com/zymooll/UmeFrame            -> 1.2.0
+#   NPU fork  https://github.com/wszyzs/UmeFrame-NPU-Temp    -> 1.2.0-cdsp_hmx.6d7162-qp1,
+#                                                               1.2.0-npu, 1.2.0+cdsp_hmx, ...
+COMPATIBLE_VERSION_PATTERN = r"^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$"
+COMPATIBLE_VERSION_RE = re.compile(COMPATIBLE_VERSION_PATTERN)
 COMPATIBLE_VERSIONS = {"1.2.0"}
 DEFAULT_COOLDOWN_MS = 5000
 
@@ -124,6 +130,13 @@ def parse_version(v):
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(4)
+
+
+def is_compatible_version(v) -> bool:
+    """1.2.0, v1.2.0, 1.2.0-npu, 1.2.0-cdsp_hmx.6d7162-qp1 ... are compatible."""
+    if not isinstance(v, str):
+        return False
+    return bool(COMPATIBLE_VERSION_RE.match(v))
 
 
 def _pre_gt(a, b):
@@ -952,7 +965,7 @@ class QuickPanel:
         installed = self.ume_installed()
         version = self.detect_ume_version()
         st["umeFrameVersion"] = version
-        compatible = (version in COMPATIBLE_VERSIONS) or version == "unknown"
+        compatible = is_compatible_version(version) or version == "unknown"
         ume_lang = self.detect_ume_lang()
         st["umeLang"] = ume_lang
         hz = self.detect_hz()

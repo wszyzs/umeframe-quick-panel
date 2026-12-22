@@ -155,6 +155,13 @@ def ensure_release(owner, branch, prerelease):
     body = (
         "UmeFrame Quick Panel %s\n\n"
         "QAM tab injected into SteamVR GamepadUI (`valve.steam.gamepadui.barpopup`), user-level service, no sudo.\n\n"
+        "### Supported UmeFrame versions\n\n"
+        "- Official UmeFrame: https://github.com/zymooll/UmeFrame — supported base version **1.2.0**.\n"
+        "- NPU fork: https://github.com/wszyzs/UmeFrame-NPU-Temp — **1.2.0 + suffix** builds (NPU enabled) are supported too, "
+        "for example `v1.2.0-cdsp_hmx.6d7162-qp1`, `1.2.0-npu`, `1.2.0+cdsp_hmx`.\n"
+        "- Compatibility is matched with the regex `^\\s*v?1\\.2\\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\\-+]*)?\\s*$` "
+        "(anything else shows the “incompatible UmeFrame version” prompt, which can be force-enabled or silenced).\n"
+        "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
         "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
         "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
         "See README.md for install and the per-hand driver patch." % ver
@@ -163,6 +170,8 @@ def ensure_release(owner, branch, prerelease):
     existing = next((r for r in rels if r.get("tag_name") == tag), None)
     if existing:
         rel = existing
+        if rel.get("body") != body:
+            rel = req("PATCH", "%s/releases/%d" % (base, rel["id"]), {"body": body})[1]
     else:
         rel = req("POST", base + "/releases", {
             "tag_name": tag, "target_commitish": branch, "name": title, "body": body,

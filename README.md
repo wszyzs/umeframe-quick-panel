@@ -143,6 +143,15 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 
 官方驱动在手暂时丢失（手出视野/追踪抖动/`no_data`>3s）时会把该侧角色还给手柄，即使 `controllers_with_hands_<side> = false` 也一样，于是手柄射线每隔几秒冒一次。`apply_perhand.py` 追加 `force-hold-role`：强制/永久开启的一侧在生效期间即使手丢失也保持手设备角色；强制到期或关闭永久开启后恢复正常，`hand_off_<side> = 1`（永久关闭）仍优先。需重新编译并安装驱动（见 device/patch/README.md）。
 
+## 支持的 UmeFrame 版本
+
+- 官方仓库 <https://github.com/zymooll/UmeFrame>：支持基础版本 **1.2.0**（`1.2.0` / `v1.2.0`）。
+- NPU 分叉 <https://github.com/wszyzs/UmeFrame-NPU-Temp>：**1.2.0 后面带后缀**的版本同样支持，例如
+  `v1.2.0-cdsp_hmx.6d7162-qp1`（该分叉现有 tag）、`1.2.0-npu`、`1.2.0+cdsp_hmx`。
+- 判定正则：`^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$`；不匹配的版本会弹“不兼容的 UmeFrame 版本”提示（可强制启用/勾选永久忽略）。
+- 以上与推理后端无关：CPU（`ncnn_int8`/`onnx`）和 NPU（`cdsp_hmx`）共用同一份快捷面板逻辑，不需要为 NPU 单独适配或单独构建；
+  驱动补丁与 tracker 补丁也只看源码版本（1.2.0 系列），与后端无关。
+
 ## 更新渠道（Stable / Beta）
 
 面板设置里新增 **更新渠道**：

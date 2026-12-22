@@ -275,6 +275,13 @@ class PanelTest(unittest.TestCase):
         os.environ["FHT_QAM_UME_VERSION"] = "1.1.0"
         st = self.panel.build_state()
         self.assertFalse(st["compatible"])
+        for ok in ("1.2.0", "v1.2.0", "1.2.0-npu", "1.2.0+cdsp_hmx", "1.2.0-cdsp_hmx.6d7162-qp1", " v1.2.0-npu "):
+            os.environ["FHT_QAM_UME_VERSION"] = ok
+            self.assertTrue(self.panel.build_state()["compatible"], ok)
+        for bad in ("1.2.1", "1.1.4", "1.2.0-", "2.0.0", "1.2", "abc"):
+            os.environ["FHT_QAM_UME_VERSION"] = bad
+            self.assertFalse(self.panel.build_state()["compatible"], bad)
+        os.environ["FHT_QAM_UME_VERSION"] = "1.1.0"
         self.do("set_ignore_version_warning", value=True)
         self.assertTrue(self.panel.build_state()["ignoreVersionWarning"])
         os.environ["FHT_QAM_UME_VERSION"] = "1.2.0"
