@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1';
+  var QP_VERSION = '0.2.1-2';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -793,6 +793,7 @@
       }
     });
     applyScale();
+    syncBlockingModals();
   }
 
   /* The panel is laid out for a 540px-wide QAM pane (same as preview.html).
@@ -815,8 +816,35 @@
     host.style.height = next.h + 'px';
   }
 
+  /* Panel state lives in this closure across QAM open/close, so dialogs must
+   * not stay "shown" while the panel is closed or another tab is selected —
+   * otherwise every reopen lands on the Settings (or another) dialog.
+   * Blocking dialogs (residual / damaged / incompatible version) are re-shown
+   * by syncBlockingModals() whenever the panel is opened again. */
+  function closeTransientModals() {
+    if (!el) return;
+    ['settingsBackdrop', 'restoreBackdrop', 'uninstallBackdrop', 'riskBackdrop', 'bothOffBackdrop',
+     'residualBackdrop', 'damagedBackdrop', 'versionBackdrop'].forEach(function (k) {
+      if (el[k]) el[k].classList.remove('show');
+    });
+    if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+  }
+
+  function syncBlockingModals() {
+    if (!el || !srv) return;
+    if (srv.residual) {
+      el.residualBackdrop.classList.add('show');
+    } else if (srv.damaged) {
+      el.damagedBackdrop.classList.add('show');
+    } else if (srv.compatible === false && !srv.ignoreVersionWarning) {
+      el.ignoreVersionCheck.checked = false;
+      el.versionBackdrop.classList.add('show');
+    }
+  }
+
   function hideMine(p) {
     active = false;
+    closeTransientModals();
     if (p) {
       p.wrappers.forEach(function (w) {
         if (w !== wrapperEl && w.style.display === 'none') w.style.display = '';
@@ -855,7 +883,7 @@
   function sync() {
     var p = qamParts();
     if (!p) {
-      if (wrapperEl && !wrapperEl.isConnected) wrapperEl = null;
+      if (wrapperEl && !wrapperEl.isConnected) { wrapperEl = null; closeTransientModals(); }
       if (tabEl && !tabEl.isConnected) tabEl = null;
       return;
     }

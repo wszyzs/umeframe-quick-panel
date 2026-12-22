@@ -196,12 +196,6 @@ def main():
         wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", 5, "panel shown")
         assert cdp.ev("!!document.getElementById('fht-qam-root').shadowRoot"), "shadow root"
         SR = "document.getElementById('fht-qam-root').shadowRoot"
-        cdp.ev("document.querySelector('#qam-tablist [aria-label=\"Settings\"]').click()")
-        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "none", 5, "native tab hides our panel")
-        assert cdp.ev("document.getElementById('quickaccess_content_2').closest('.qam-wrapper').style.display") != "none" or True
-        cdp.ev("document.getElementById('fht-qam-tab').click()")
-        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", 5, "panel reopened")
-        print("ok: native tab switches away and back")
         wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 8, "first-run settings")
         print("ok: first run opens settings")
         # the settings modal (incl. the Modify and Back Up button at its top) must fit inside the QAM pane
@@ -218,6 +212,15 @@ def main():
 
         # 4) close settings, toggle master off
         cdp.ev(SR + ".getElementById('doneBtn').click()")
+        # open Settings via the gear, switch to a native tab and back: the Settings dialog must not stay/reopen
+        cdp.ev(SR + ".getElementById('gearBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 5, "settings opened by gear")
+        cdp.ev("document.querySelector('#qam-tablist [aria-label=\"Settings\"]').click()")
+        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "none", 5, "native tab hides panel")
+        cdp.ev("document.getElementById('fht-qam-tab').click()")
+        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", 5, "panel reopened")
+        assert cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')") is False, "settings dialog reopened unexpectedly"
+        print("ok: reopening panel does not reopen Settings")
         wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 5, "master enabled")
         cdp.ev(SR + ".getElementById('masterSwitch').click()")
         time.sleep(1.0)
