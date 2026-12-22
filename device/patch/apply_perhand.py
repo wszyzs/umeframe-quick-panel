@@ -89,6 +89,44 @@ def patch(text: str) -> str:
         "            if (!cwh_side_[s] && !hand_off_[s]) yield[s] = false;\n",
         "force-hold-role",
     )
+    # PC streaming session events for the Quick Panel daemon: the Frame driver
+    # writes stream.state + a line to the stream-events FIFO when kPcStreaming
+    # turns on/off, so the daemon can suspend/restore hand-priority controls
+    # without polling. POSIX only (the daemon runs on the Frame).
+    helper = (
+        "#ifndef _WIN32\n"
+        "// UmeFrame Quick Panel: notify the daemon when a PC streaming session starts/stops\n"
+        "// (writes ~/.config/fht-qam/stream.state and signals stream-events.fifo).\n"
+        "static void qp_stream_event(bool on) {\n"
+        "    const char* home = std::getenv(\"HOME\");\n"
+        "    if (!home || !*home) return;\n"
+        "    std::string dir = std::string(home) + \"/.config/fht-qam\";\n"
+        "    std::string st = dir + \"/stream.state\";\n"
+        "    int fd = ::open(st.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);\n"
+        "    if (fd >= 0) { const char* b = on ? \"1\\n\" : \"0\\n\"; (void)!::write(fd, b, 2); ::close(fd); }\n"
+        "    std::string ff = dir + \"/stream-events.fifo\";\n"
+        "    int f = ::open(ff.c_str(), O_WRONLY | O_NONBLOCK);\n"
+        "    if (f >= 0) { const char* b = on ? \"1\\n\" : \"0\\n\"; (void)!::write(f, b, 2); ::close(f); }\n"
+        "}\n"
+        "#endif\n\n"
+    )
+    text = rep(text, '#include "common/config.h"\n', helper + '#include "common/config.h"\n', "stream-event-helper")
+    text = rep(
+        text,
+        "        if (on_frame_ && fresh) {\n"
+        "            if (streaming && !stream_on_) stream_since_ = now;\n"
+        "            stream_on_ = streaming;\n"
+        "        }\n",
+        "        if (on_frame_ && fresh) {\n"
+        "            if (streaming && !stream_on_) stream_since_ = now;\n"
+        "            bool qp_prev_stream = stream_on_;\n"
+        "            stream_on_ = streaming;\n"
+        "#ifndef _WIN32\n"
+        "            if (streaming != qp_prev_stream) qp_stream_event(streaming);\n"
+        "#endif\n"
+        "        }\n",
+        "stream-event",
+    )
     return text
 
 

@@ -441,6 +441,8 @@ def default_state() -> dict:
         "popupBothOff": False,
         "updateChannel": "stable",
         "updateInfo": None,
+        "streaming": False,
+        "streamSuspend": None,
     }
 
 
@@ -496,6 +498,8 @@ class QuickPanel:
                 elif k == "backupSnapshot":
                     st[k] = v if isinstance(v, dict) else None
                 elif k == "updateInfo":
+                    st[k] = v if isinstance(v, dict) else None
+                elif k == "streamSuspend":
                     st[k] = v if isinstance(v, dict) else None
         st["lang"] = st["lang"] if st["lang"] in ("en", "zh", "zh-Hant") else "en"
         st["umeLang"] = st["umeLang"] if st["umeLang"] in ("en", "zh", "zh-Hant") else "en"
@@ -1050,6 +1054,8 @@ class QuickPanel:
             "umeLang": ume_lang,
             "updateChannel": st.get("updateChannel", "stable"),
             "updateInfo": st.get("updateInfo"),
+            "streaming": bool(st.get("streaming")),
+            "streamSuspend": st.get("streamSuspend"),
             "backupPath": str(self.backup),
         })
         return out
@@ -1140,6 +1146,8 @@ class QuickPanel:
     def act_force(self, payload):
         self._require_modify()
         self._reject_in_90hz()
+        if self.state().get("streaming"):
+            raise ActionError("Streaming to PC: hand-priority controls are temporarily suspended")
         st = self.state()
         side = payload.get("side")
         if side not in ("left", "right", "both"):
@@ -1199,6 +1207,8 @@ class QuickPanel:
     def act_set_perm_on(self, payload):
         self._require_modify()
         self._reject_in_90hz()
+        if self.state().get("streaming"):
+            raise ActionError("Streaming to PC: hand-priority controls are temporarily suspended")
         st = self.state()
         side = payload.get("side")
         on = bool(payload.get("on"))
@@ -1535,6 +1545,7 @@ class QuickPanel:
                 self._apply_side_keys()
                 self._apply_tracker_keys()
             self.save_state()
+            self.reconcile_stream_state()
 
     def apply_restart_protection(self, async_fh=False):
         """Anti-stuck protection for 'after a SteamVR / Steam / device restart'.
@@ -1580,6 +1591,100 @@ class QuickPanel:
         if rc != 0:
             log.warning("fast_hands.sh set %s failed: rc=%s %s %s", rate, rc, out, err)
         return rc == 0
+
+    # ---------------- PC streaming session (hand-priority controls are suspended) ----------------
+    def _stream_state_file(self):
+        return self.qp_cfg / "stream.state"
+
+    def _stream_fifo(self):
+        return self.qp_cfg / "stream-events.fifo"
+
+    def on_stream_change(self, active: bool):
+        """PC stream started/ended (event from the Frame driver via stream.state + FIFO).
+
+        Starting a PC stream: temporarily suspend the states that make hands win
+        over controllers (Force, Permanently Enable) so controllers can hold the
+        roles when Steam Link creates its PC devices; remember them. Ending the
+        stream: restore exactly what was on before.
+        """
+        with self._lock:
+            st = self.state()
+            if active:
+                if st.get("streaming"):
+                    return
+                sus = {"permanentEnableLeft": bool(st["permanentEnableLeft"]),
+                       "permanentEnableRight": bool(st["permanentEnableRight"])}
+                st["streamSuspend"] = sus if (sus["permanentEnableLeft"] or sus["permanentEnableRight"]) else None
+                st["permanentEnableLeft"] = False
+                st["permanentEnableRight"] = False
+                had_force = bool(st.get("force"))
+                st["force"] = None
+                st["streaming"] = True
+                self._apply_side_keys()
+                self.save_state()
+                log.info("PC streaming started: hand-priority controls suspended "
+                         "(permEnable saved left=%s right=%s, force cleared=%s)",
+                         sus["permanentEnableLeft"], sus["permanentEnableRight"], had_force)
+            else:
+                sus = st.get("streamSuspend") or {}
+                rl = bool(sus.get("permanentEnableLeft"))
+                rr = bool(sus.get("permanentEnableRight"))
+                st["streaming"] = False
+                st["streamSuspend"] = None
+                if rl:
+                    st["permanentEnableLeft"] = True
+                if rr:
+                    st["permanentEnableRight"] = True
+                self._apply_side_keys()
+                self.save_state()
+                log.info("PC streaming ended: hand-priority switches restored (left=%s right=%s)", rl, rr)
+
+    def reconcile_stream_state(self):
+        try:
+            active = self._stream_state_file().read_text(encoding="utf-8").strip() == "1"
+        except Exception:
+            active = False
+        st = self.state()
+        if active != bool(st.get("streaming")) or (not active and st.get("streamSuspend")):
+            self.on_stream_change(active)
+
+    def stream_listener(self, stop_event: threading.Event):
+        """Blocking read of a FIFO the Frame driver writes on PC stream start/stop. Zero polling."""
+        if os.environ.get("FHT_QAM_NO_STREAM_EVENTS") == "1":
+            return
+        fifo = self._stream_fifo()
+        try:
+            self.qp_cfg.mkdir(parents=True, exist_ok=True)
+            if not fifo.exists():
+                os.mkfifo(str(fifo), 0o600)
+            fd = os.open(str(fifo), os.O_RDWR)  # keeps a reader present; os.read blocks until a writer sends
+        except Exception as exc:  # noqa: BLE001
+            log.warning("stream event FIFO unavailable: %s", exc)
+            return
+        buf = b""
+        try:
+            while not stop_event.is_set():
+                try:
+                    chunk = os.read(fd, 64)
+                except InterruptedError:
+                    continue
+                if not chunk:
+                    continue
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    v = line.strip()
+                    if v == b"1":
+                        self.on_stream_change(True)
+                    elif v == b"0":
+                        self.on_stream_change(False)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("stream listener stopped: %s", exc)
+        finally:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
 
     # ---------------- scheduler thread
     def scheduler(self, stop_event: threading.Event):
@@ -1786,6 +1891,7 @@ def main(argv=None):
     panel.on_start()
 
     SteamVRWatcher(panel, stop_event).start()
+    threading.Thread(target=panel.stream_listener, args=(stop_event,), daemon=True, name="fht-qam-stream").start()
     sched = threading.Thread(target=panel.scheduler, args=(stop_event,), daemon=True, name="fht-qam-sched")
     sched.start()
 

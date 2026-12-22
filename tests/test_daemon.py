@@ -367,6 +367,57 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(self.conf(), hand_before)
 
+
+    def test_stream_start_suspends_and_end_restores(self):
+        self.apply()
+        write(self.home / ".config/frame-hand-tracking/fast_hands", "60")
+        self.do("set_cooldown", sec=30)
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        self.assertTrue(self.do("force", side="both")["ok"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.panel.on_stream_change(True)
+        st = self.panel.build_state()
+        self.assertTrue(st["streaming"])
+        self.assertFalse(st["permanentEnableLeft"])
+        self.assertFalse(st["permanentEnableRight"])
+        self.assertIsNone(st["force"])
+        self.assertEqual(st["streamSuspend"], {"permanentEnableLeft": True, "permanentEnableRight": True})
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+        self.assertIn("controllers_with_hands_right = true", self.driver())
+        # while streaming, hand-priority controls are rejected
+        self.assertFalse(self.do("set_perm_on", side="left", on=True)["ok"])
+        self.assertFalse(self.do("force", side="both")["ok"])
+        # permanent disable (giving the side to the controller) is still allowed
+        self.assertTrue(self.do("set_perm_off", side="left", on=True)["ok"])
+        self.do("set_perm_off", side="left", on=False)
+        # stream ends -> exactly what was on before comes back
+        self.panel.on_stream_change(False)
+        st = self.panel.build_state()
+        self.assertFalse(st["streaming"])
+        self.assertTrue(st["permanentEnableLeft"])
+        self.assertTrue(st["permanentEnableRight"])
+        self.assertIsNone(st["streamSuspend"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.assertIn("controllers_with_hands_right = false", self.driver())
+
+    def test_stream_reconcile_after_daemon_restart(self):
+        self.apply()
+        self.do("set_perm_on", side="left", on=True)
+        # daemon was down while the stream started: driver left stream.state = 1
+        write(self.home / ".config" / "fht-qam" / "stream.state", "1\n")
+        self.panel.load_state()
+        self.panel.reconcile_stream_state()
+        st = self.panel.build_state()
+        self.assertTrue(st["streaming"])
+        self.assertFalse(st["permanentEnableLeft"])
+        # stream ended while the daemon was still down
+        write(self.home / ".config" / "fht-qam" / "stream.state", "0\n")
+        self.panel.reconcile_stream_state()
+        st = self.panel.build_state()
+        self.assertFalse(st["streaming"])
+        self.assertTrue(st["permanentEnableLeft"])
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()

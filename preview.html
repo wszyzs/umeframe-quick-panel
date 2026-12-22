@@ -187,7 +187,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-5';
+  var QP_VERSION = '0.2.1-6';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -302,6 +302,7 @@
 
     var can = canModify();
     var hz90 = srv.umeframeHz === 90;
+    var streamSusp = !!srv.streaming;  // PC stream active: Force/Permanently Enable suspended
     var installed = srv.umeInstalled !== false;
     /* "UmeFrame is not installed" banner (created once, shown above the title block) */
     var noUme = shadow.getElementById('noUmeWarning');
@@ -333,8 +334,8 @@
     el.permOnRight.classList.toggle('on', !!srv.permanentEnableRight);
     el.permOnLeft.classList.toggle('armed', ui.armedEnableSide === 'left');
     el.permOnRight.classList.toggle('armed', ui.armedEnableSide === 'right');
-    el.permOnLeft.disabled = !can || !perHand || !srv.master || hz90;
-    el.permOnRight.disabled = !can || !perHand || !srv.master || hz90;
+    el.permOnLeft.disabled = !can || !perHand || !srv.master || hz90 || streamSusp;
+    el.permOnRight.disabled = !can || !perHand || !srv.master || hz90 || streamSusp;
     el.permOnLeft.setAttribute('aria-checked', String(!!srv.permanentEnableLeft));
     el.permOnRight.setAttribute('aria-checked', String(!!srv.permanentEnableRight));
 
@@ -344,7 +345,7 @@
       var side = btn.getAttribute('data-force');
       var act = shielding && srv.force && srv.force.mode === side;
       btn.classList.toggle('active', act);
-      var blocked = !can || !srv.master || shielding || hz90 ||
+      var blocked = !can || !srv.master || shielding || hz90 || streamSusp ||
         (side === 'left' && (srv.permanentOffLeft || !perHand)) ||
         (side === 'right' && (srv.permanentOffRight || !perHand)) ||
         (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight));
@@ -450,6 +451,7 @@
   function forceBlockedReason(side) {
     if (!requireApplied()) return true;
     if (srv && srv.umeframeHz === 90) return true;
+    if (srv && srv.streaming) return true;
     if (!srv.master) { toast(t('masterOffToast')); return true; }
     if (side === 'left' && srv.permanentOffLeft) { toast(t('sideDisabled')); return true; }
     if (side === 'right' && srv.permanentOffRight) { toast(t('sideDisabled')); return true; }
@@ -588,6 +590,7 @@
 
     function togglePermanentEnable(side) {
       if (srv && srv.umeframeHz === 90) return;
+      if (srv && srv.streaming) return;
       if (!requireApplied()) return;
       if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
       if (!srv.master) return;

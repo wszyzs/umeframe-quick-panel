@@ -41,6 +41,8 @@
 
 **防卡保护（重启事件驱动）**：守护进程启动时执行一次；运行中常驻 `busctl --user monitor org.freedesktop.systemd1`，收到 `steamvr.service` 的 `ActiveState → active` 即执行：双永久开启复位；`fast_hands` 为 90 时调用官方 `fast_hands.sh set 60`。不轮询、不读 UmeFrame 文件，空闲 CPU≈0。面板打开时每 1.2 秒读一次 state，检测到 90Hz 会把模式类控件置灰并在后端拒绝（切回 60/Off 自动恢复）。
 
+**PC 串流会话事件**：Frame 驱动在 `kPcStreaming` 边沿写 `stream.state` + FIFO；守护进程 `stream_listener` 阻塞读 FIFO，开始时挂起强制/永久开启并快照，结束时恢复；守护进程中途重启会用 `stream.state` 对账。
+
 **更新**：`check_update`/`update_install` 走 GitHub Releases（或局域网 `update-feed`），semver 比较、SHA-256 校验、只允许包内 `VERSION`+`device/` 的安全解包、原子替换程序文件并重启服务。
 
 ## 安装（在 Steam Frame 上，普通 `steamos` 用户，无需 sudo）
@@ -270,7 +272,7 @@ sh install.sh
   - 重编 `driver_fht` 装到 `~/.local/share/frame-hand-tracking/driver/fht/` 并重启 SteamVR（旧驱动先备份）。
 - 未打补丁时面板自动降级：`perHand=false`，左/右单侧按钮置灰并提示，主开关、强制双手、语言同步、备份/还原/卸载、更新照常可用。
 - 补丁与 NPU/CPU 后端无关（与 `umetrack_backbone` 选 `cdsp_hmx` 还是 `ncnn_int8`/`onnx` 无关）；官方重装或升级后需对新源码重新打补丁并重编。
-- 官方 `streaming_hands = frame` 时串流开始后打开的手柄到不了 PC：串流前先开两个手柄；强制/永久开启这类“手优先于手柄”的状态在串流期间会挡手柄，目前需手动先关掉再串流（自动串流挂起与手柄在线检查尚未实现）。
+- **PC 串流自动挂起/恢复（已实现）**：`streaming_hands = frame` 下串流开始后打开的手柄到不了 PC，所以串流开始前要让手柄占住角色。Frame 驱动在 `kPcStreaming` 0→1 / 1→0 时写 `~/.config/fht-qam/stream.state` 并向 `stream-events.fifo` 写一行；守护进程监听 FIFO（阻塞读，零轮询），**串流开始**时临时挂起强制与永久开启（驱动键 `controllers_with_hands_* = true`，保存快照），**串流结束**时原样恢复；串流期间这两个操作在面板置灰、后端也拒绝。永久关闭不受影响。仍需用户在开始串流前把两个手柄开着——手柄在线检查尚未实现。
 - tracker 侧的“永久关闭 = 该侧整条链路停掉（不做检测/跟踪）”补丁尚未纳入本仓库；目前 `hand_off_<side>` 在驱动层让该侧手不接管，摄像头与 tracker 仍照常工作。
 
 ### 10. 文件位置

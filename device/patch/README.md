@@ -77,3 +77,10 @@ grep -c hand_off_left $HOME/.local/share/frame-hand-tracking/driver/fht/bin/linu
 ## 回滚
 
 用上面 `backup-fht-*` 目录覆盖回 `$ROOT/driver/fht` 并重启 SteamVR 即可；Quick Panel 的“还原”只还原配置，不动驱动二进制。
+
+### PC 串流会话事件（stream-event）
+
+驱动补丁还加了 `qp_stream_event(bool)`（仅非 Windows）：在 `kPcStreaming` 0→1 / 1→0 的边沿写
+`~/.config/fht-qam/stream.state`（`1`/`0`）并向 `~/.config/fht-qam/stream-events.fifo` 写一行。面板守护进程用阻塞读监听 FIFO
+（零轮询）：PC 串流开始时临时挂起“强制/永久开启”（保存快照，驱动键回到 `controllers_with_hands_* = true`，让手柄在 Steam Link
+建 PC 设备时占住角色），串流结束时恢复；守护进程重启时用 `stream.state` 对账。串流期间面板置灰并拒绝这两类操作。

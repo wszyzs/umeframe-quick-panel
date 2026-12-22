@@ -40,6 +40,8 @@ Repo: <https://github.com/wszyzs/umeframe-quick-panel> · Stable release: <https
 
 **Anti-stuck protection (event-driven)**: runs once at daemon start and whenever the resident `busctl --user monitor org.freedesktop.systemd1` sees `steamvr.service ActiveState → active`: both permanent-enable switches reset; `fast_hands` 90 → official `fast_hands.sh set 60`. No polling and no UmeFrame file reads while the panel is closed (idle CPU ≈ 0). While the panel is open it reads state every 1.2 s; 90Hz greys out the mode controls (enforced in the backend too) and switching back to 60/Off restores them automatically.
 
+**PC streaming session events**: the Frame driver writes `stream.state` + a line to `stream-events.fifo` on `kPcStreaming` edges; the daemon's `stream_listener` blocks on the FIFO, suspends Force / Permanently Enable with a snapshot when a stream starts and restores them when it ends; a daemon restart reconciles from `stream.state`.
+
 **Updates**: `check_update`/`update_install` use GitHub Releases or a LAN `update-feed`: semver compare, SHA-256 verification, safe extraction allowing only `VERSION` + `device/`, atomic replace of the program files and a service restart.
 
 ## Install (on the Frame, normal `steamos` user, no sudo)
@@ -93,7 +95,7 @@ UmeFrame officially has only the global `controllers_with_hands` key and no per-
 - **Driver patch** `device/patch/apply_perhand.py` (source: `drivers/steamvr/driver_fht.cpp`): adds live keys `controllers_with_hands_left/right` and `hand_off_left/right`, plus `force-hold-role` (a forced / permanently enabled side keeps the hand's role even while the hand is lost; `hand_off_<side> = 1` still wins). Rebuild `driver_fht`, back up & replace `~/.local/share/frame-hand-tracking/driver/fht/`, restart SteamVR.
 - Without the driver patch the panel degrades automatically: `perHand=false`, per-side buttons disabled with a hint; master, Force Both, language sync, backup/restore/uninstall and update keep working.
 - The patches are independent of the inference backend: CPU (`ncnn_int8`/`onnx`/…) and NPU (`cdsp_hmx`) share one code path, so no separate adaptation/build is needed. Reinstalling/upgrading UmeFrame overwrites the patched driver; re-apply the patch to the new source and rebuild.
-- `streaming_hands = frame`: turn both controllers on before starting a stream, because a controller turned on after the stream starts cannot reach the PC for that session. Force / permanent-enable states make the hand hold the side and would block a controller; currently you have to switch them off before streaming (automatic suspend during streaming and a controllers-online check are not implemented yet).
+- `streaming_hands = frame`: turn both controllers on before starting a stream, because a controller turned on after the stream starts cannot reach the PC for that session. The Frame driver now emits a PC-stream event (`~/.config/fht-qam/stream.state` + `stream-events.fifo`) on `kPcStreaming` edges; the daemon listens on the FIFO (blocking read, no polling): when a stream starts it temporarily suspends Force / Permanently Enable (`controllers_with_hands_* = true`, snapshot saved) so controllers hold the roles for Steam Link, and restores them when the stream ends. During a stream these controls are greyed out and rejected by the backend. Permanent-disable is unaffected. A controllers-online check is still not implemented — turn controllers on before streaming.
 - The "permanently disable stops the whole tracker pipeline for that side" tracker patch (`trackerd.cpp`) is **not** included yet; currently `hand_off_<side>` works at the driver level (that hand never takes the side), while cameras and `fht-trackerd` keep running.
 
 ## Files
@@ -124,7 +126,7 @@ UmeFrame officially has only the global `controllers_with_hands` key and no per-
 | Per-side buttons grey | `perHand=false`: driver patch missing / not rebuilt / overwritten by official update |
 | Controller ray flashes while forcing one side | need driver build with `force-hold-role` loaded (SteamVR restart); old logs show 5 s put down/in hand cycles = old driver |
 | Permanent-disable side still takes over | check `driver.txt` has `hand_off_<side> = 1`; look for that side's put down / in hand cycles in `vrserver.txt` |
-| Force / permanent-enable blocks controllers while streaming | turn these off and controllers on before streaming (automatic handling not implemented) |
+| Force / permanent-enable blocks controllers while streaming | they are suspended automatically on PC stream start / restored on stream end; make sure the controllers are on before starting the stream |
 | Update check fails | device needs internet/DNS for GitHub, or configure `update-feed` |
 | Version dialog every restart | tick "don't show again" or version doesn't match the regex |
 | Reinstall says UmeFrame was modified | marker exists without backup — reinstall UmeFrame or restore the backup |

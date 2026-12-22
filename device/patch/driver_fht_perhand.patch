@@ -1,6 +1,29 @@
 ﻿--- D:\workingarea\umeframe-src\UmeFrame-main\drivers\steamvr\driver_fht.cpp
 +++ D:\workingarea\umeframe-src\UmeFrame-main\drivers\steamvr\driver_fht.cpp.patched
-@@ -1643,7 +1643,8 @@
+@@ -27,6 +27,22 @@
+ #include <fcntl.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
++#endif
++
++#ifndef _WIN32
++// UmeFrame Quick Panel: notify the daemon when a PC streaming session starts/stops
++// (writes ~/.config/fht-qam/stream.state and signals stream-events.fifo).
++static void qp_stream_event(bool on) {
++    const char* home = std::getenv("HOME");
++    if (!home || !*home) return;
++    std::string dir = std::string(home) + "/.config/fht-qam";
++    std::string st = dir + "/stream.state";
++    int fd = ::open(st.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd >= 0) { const char* b = on ? "1\n" : "0\n"; (void)!::write(fd, b, 2); ::close(fd); }
++    std::string ff = dir + "/stream-events.fifo";
++    int f = ::open(ff.c_str(), O_WRONLY | O_NONBLOCK);
++    if (f >= 0) { const char* b = on ? "1\n" : "0\n"; (void)!::write(f, b, 2); ::close(f); }
++}
+ #endif
+ 
+ #include "common/config.h"
+@@ -1643,7 +1659,8 @@
          }
          bool yield[2] = {false, false};
          if (fresh) last_fresh_ = now;
@@ -10,7 +33,7 @@
              controllers_in_hands(now, fresh ? &pkt : nullptr, hmd, yield);
              // Hands from another machine (the PC, fed by the Frame): the controllers here are Steam Link's copies,
              // which stop updating once the Frame's hand takes its role back, so they look "held" right where the
-@@ -1658,7 +1659,13 @@
+@@ -1658,7 +1675,13 @@
                  bool relayed = fresh && (pkt.hands[s].flags & wire::kControllerHeld) != 0;
                  yield[s] = yield[s] || relayed;
              }
@@ -25,7 +48,19 @@
          // Frame, streaming to a PC: Steam Link builds each PC controller once, from whatever holds that hand's role
          // on the Frame when it looks, and refuses our hands; the side is then dead on the PC for the session (a
          // tester's controllers, 2026-11-30 and 12-01). streaming_hands = frame (default since 2026-12-02): the
-@@ -1718,6 +1725,10 @@
+@@ -1673,7 +1696,11 @@
+         bool streaming = on_frame_ && fresh && (pkt.flags & wire::kPcStreaming) != 0;
+         if (on_frame_ && fresh) {
+             if (streaming && !stream_on_) stream_since_ = now;
++            bool qp_prev_stream = stream_on_;
+             stream_on_ = streaming;
++#ifndef _WIN32
++            if (streaming != qp_prev_stream) qp_stream_event(streaming);
++#endif
+         }
+         bool start_grace = stream_on_ && now - stream_since_ < std::chrono::milliseconds(stream_start_ms_);
+         bool kept_out[2] = {false, false};
+@@ -1718,6 +1745,10 @@
              // tester's log), and every role change makes SteamVR reload every app's input bindings.
              if (raw) last_yield_[s] = now;
              yield[s] = raw || now - last_yield_[s] < std::chrono::milliseconds(handover_settle_ms_);
@@ -36,7 +71,7 @@
              if (yield[s] != yielding_[s]) {
                  yielding_[s] = yield[s];
                  const char* side = s ? "right" : "left";
-@@ -1849,6 +1860,12 @@
+@@ -1849,6 +1880,12 @@
          head_port_ = static_cast<uint16_t>(cfg_.get_int("head_pose_port", wire::kDefaultHeadPort));
          assumed_capture_to_send_s_ = cfg_.get_int("assumed_frame_latency_ms", 40) * 1e-3;
          controllers_with_hands_ = cfg_.get_bool("controllers_with_hands", true);
@@ -49,7 +84,7 @@
          HeldSettings hs;
          hs.hold_radius_m = static_cast<float>(cfg_.get_double("controller_hold_radius_m", 0.15));
          hs.moving_mps = static_cast<float>(cfg_.get_double("controller_moving_mps", 0.10));
-@@ -2200,6 +2217,7 @@
+@@ -2200,6 +2237,7 @@
  #endif
      }
      bool controllers_with_hands_ = true, yielding_[2] = {false, false}, own_held_[2] = {false, false};
