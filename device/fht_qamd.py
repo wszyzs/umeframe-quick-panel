@@ -467,6 +467,7 @@ class QuickPanel:
         self._state = None
         self._service_cache = (0.0, "stopped")
         self._force_wake = threading.Event()
+        self._steamvr_seen = None
 
     # ---------------- persistence
     def load_state(self) -> dict:
@@ -1484,19 +1485,71 @@ class QuickPanel:
                     st["permanentEnableRight"] = False
                     st["force"] = None
                     st["popupBothOff"] = True
-                if not st["protectionDisabled"]:
-                    if st["permanentEnableLeft"] and st["permanentEnableRight"]:
-                        st["permanentEnableLeft"] = False
-                        st["permanentEnableRight"] = False
-                        st["restartNotice"] = True
-                    if self.detect_hz() == 90:
-                        self._set_fast_hands(60)
-                        st["umeframeHz"] = 60
-                        st["restartNotice"] = True
+                self.apply_restart_protection(async_fh=False)
                 if st.get("force") and st["force"]["endsAt"] <= int(time.time() * 1000):
                     st["force"] = None
                 self._apply_side_keys()
             self.save_state()
+            self._steamvr_seen = self._steamvr_stamp() or None
+
+    def apply_restart_protection(self, async_fh=False):
+        """Anti-stuck protection for 'after a SteamVR / Steam / device restart'.
+
+        With protection on: both permanent-enable switches on -> both off;
+        fast_hands at 90 -> official fast_hands.sh set 60. Called once when the
+        daemon starts and again whenever a new SteamVR session is detected
+        (the daemon itself now stays alive across SteamVR restarts).
+        """
+        with self._lock:
+            st = self.state()
+            if not (st["modifiedApplied"] and st["backupExists"]):
+                return False
+            if st["protectionDisabled"]:
+                return False
+            changed = False
+            if st["permanentEnableLeft"] and st["permanentEnableRight"]:
+                st["permanentEnableLeft"] = False
+                st["permanentEnableRight"] = False
+                st["restartNotice"] = True
+                changed = True
+            if self.detect_hz() == 90:
+                if async_fh:
+                    threading.Thread(target=self._set_fast_hands, args=(60,), daemon=True).start()
+                else:
+                    self._set_fast_hands(60)
+                st["umeframeHz"] = 60
+                st["restartNotice"] = True
+                changed = True
+            if changed:
+                self._apply_side_keys()
+                self.save_state()
+                log.info("anti-stuck protection applied on restart")
+            return changed
+
+    def _steamvr_stamp(self):
+        """Monotonic timestamp of the current SteamVR session (changes on restart)."""
+        if os.environ.get("FHT_QAM_NO_SYSTEMCTL") == "1":
+            return ""
+        rc, out, _ = self._run(["systemctl", "--user", "show", "steamvr.service",
+                                "-p", "ActiveEnterTimestampMonotonic", "--value"], timeout=5)
+        return out.strip() if rc == 0 else ""
+
+    def check_steamvr_restart(self):
+        """Watch for SteamVR restarts while the daemon keeps running."""
+        try:
+            stamp = self._steamvr_stamp()
+        except Exception:
+            stamp = ""
+        if not stamp:
+            return False
+        if self._steamvr_seen is None:
+            self._steamvr_seen = stamp
+            return False
+        if stamp != self._steamvr_seen:
+            self._steamvr_seen = stamp
+            log.info("SteamVR session restarted (monotonic=%s); anti-stuck protection check", stamp)
+            return self.apply_restart_protection(async_fh=True)
+        return False
 
     def _set_fast_hands(self, rate: int) -> bool:
         script = self.ume_share / "bin" / "fast_hands.sh"
@@ -1510,6 +1563,7 @@ class QuickPanel:
 
     # ---------------- scheduler thread
     def scheduler(self, stop_event: threading.Event):
+        last_vr_check = time.monotonic()
         while not stop_event.is_set():
             st = self.state()
             f = st.get("force")
@@ -1518,6 +1572,13 @@ class QuickPanel:
                     f2 = self.state().get("force")
                     if f2 and f2["endsAt"] <= int(time.time() * 1000):
                         self._end_force()
+            nowm = time.monotonic()
+            if nowm - last_vr_check >= 2.0:
+                last_vr_check = nowm
+                try:
+                    self.check_steamvr_restart()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("steamvr restart check failed: %s", exc)
             self._force_wake.wait(0.25)
             self._force_wake.clear()
 

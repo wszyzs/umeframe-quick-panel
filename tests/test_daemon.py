@@ -255,6 +255,43 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(st["permanentEnableRight"])
         self.assertEqual(calls, [])
 
+    def test_steamvr_restart_triggers_protection(self):
+        """Daemon stays alive across SteamVR restarts; a new session stamp must apply protection."""
+        self.apply()
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        write(self.home / ".config/frame-hand-tracking/fast_hands", "90")
+        calls = []
+        self.panel._set_fast_hands = lambda rate: calls.append(rate) or True
+        stamps = iter(["100", "100", "200"])
+        self.panel._steamvr_stamp = lambda: next(stamps, "200")
+        self.panel._steamvr_seen = None
+        self.assertFalse(self.panel.check_steamvr_restart())   # first sample: baseline
+        self.assertFalse(self.panel.check_steamvr_restart())   # same session
+        self.assertTrue(self.panel.state()["permanentEnableLeft"])
+        self.assertTrue(self.panel.check_steamvr_restart())    # new session -> protection
+        time.sleep(0.2)  # fast_hands.sh runs on a helper thread
+        st = self.panel.build_state()
+        self.assertFalse(st["permanentEnableLeft"])
+        self.assertFalse(st["permanentEnableRight"])
+        self.assertEqual(calls, [60])
+        self.assertTrue(st["restartNotice"])
+
+        # protection disabled: a restart must leave everything alone
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        write(self.home / ".config/frame-hand-tracking/fast_hands", "90")
+        self.do("set_protection", disabled=True)
+        calls.clear()
+        stamps = iter(["300"])
+        self.panel._steamvr_stamp = lambda: next(stamps, "300")
+        self.assertFalse(self.panel.check_steamvr_restart())
+        time.sleep(0.2)
+        st = self.panel.build_state()
+        self.assertTrue(st["permanentEnableLeft"])
+        self.assertTrue(st["permanentEnableRight"])
+        self.assertEqual(calls, [])
+
     def test_residual_and_damaged(self):
         self.apply()
         # forced uninstall: state lost but marker + backup remain

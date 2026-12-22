@@ -79,7 +79,7 @@ The panel is laid out for a 540 px-wide QAM pane and uniformly scaled to the rea
 
 - UmeFrame version is read from `FHT_QAM_UME_VERSION` or candidate `VERSION` files (`~/.local/share/frame-hand-tracking[/share/frame-hand-tracking|/src]/VERSION`, `~/UmeFrame-NPU-Temp/VERSION`, `~/UmeFrame-latest-NPU-ready/VERSION`, `~/UmeFrame/VERSION`, …). If none is found it is `unknown` and treated as compatible.
 - Compatible regex: `^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$` — the official bundle `v1.2.0` and the NPU fork's `1.2.0+cdsp_hmx.6d7162` / `v1.2.0-cdsp_hmx.6d7162-qp1` (any 1.2.0 + suffix, NPU enabled) are accepted. Anything else shows the incompatible-version dialog (force-enable or permanently ignore; appears on every restart unless ignored).
-- On daemon start with anti-stuck protection on: both permanent-enable on → both off; `fast_hands` = 90 → `fast_hands.sh set 60`; toast notice.
+- With anti-stuck protection on, the checks run ① at daemon start and ② whenever a new SteamVR session is detected while the daemon keeps running (it compares `systemctl --user show steamvr.service -p ActiveEnterTimestampMonotonic` every 2 s): both permanent-enable on → both off; `fast_hands` = 90 → `fast_hands.sh set 60`; toast notice.
 
 ## Backup / restore / residual states
 
