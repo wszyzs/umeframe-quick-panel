@@ -48,12 +48,40 @@ Repo: <https://github.com/wszyzs/umeframe-quick-panel> · Stable release: <https
 
 ## Install (on the Frame, normal `steamos` user, no sudo)
 
+### Option A: GitHub (online)
+
 ```bash
-cd ~/umeframe-quick-panel
-sh install.sh
+# A1. git clone
+cd ~
+git clone https://github.com/wszyzs/umeframe-quick-panel.git
+cd umeframe-quick-panel && sh install.sh
+
+# A2. no git: download the source archive directly
+cd ~
+curl -fL -o uqp.tar.gz https://github.com/wszyzs/umeframe-quick-panel/archive/refs/heads/main.tar.gz
+mkdir -p umeframe-quick-panel && tar xzf uqp.tar.gz -C umeframe-quick-panel --strip-components=1
+cd umeframe-quick-panel && sh install.sh
 ```
 
-Installs `~/.local/share/umeframe-quick-panel/` (code), `~/.config/systemd/user/fht-qam.service` and starts it. The daemon retries the CDP connection every 3 s, so installing while SteamVR is off is fine. Open the QAM from the dashboard's battery icon: the hand tab sits to the right of `?`. The binary accepts no root privileges and never writes outside the user's home.
+### Option B: mirror (e.g. a GitHub proxy or your own Alibaba Cloud OSS)
+
+A mirror only replaces the download URL — prefix the GitHub URL (or host the archive yourself):
+
+```bash
+MIRROR=https://gh-proxy.com/      # example GitHub proxy prefix; use https://ghproxy.net/ or any mirror you trust
+cd ~
+curl -fL -o uqp.tar.gz "${MIRROR}https://github.com/wszyzs/umeframe-quick-panel/archive/refs/heads/main.tar.gz"
+mkdir -p umeframe-quick-panel && tar xzf uqp.tar.gz -C umeframe-quick-panel --strip-components=1
+cd umeframe-quick-panel && sh install.sh
+```
+
+- **Alibaba Cloud**: `mirrors.aliyun.com` does not host arbitrary GitHub repositories (its github mirror carries Linux package installers), so the Alibaba route is your own OSS bucket: upload `main.tar.gz` (or a Release's `umeframe-quick-panel-<ver>.tar.gz` self-update package) and use
+  `https://<bucket>.oss-cn-<region>.aliyuncs.com/umeframe-quick-panel/main.tar.gz` in the command; or mirror the repo on Gitee / Alibaba Codeup and `git clone` that URL.
+- You can also copy the source directory to the Frame with scp and run `sh install.sh` (recommended when the Frame has no internet).
+- The Release asset `umeframe-quick-panel-<ver>.tar.gz` is the **self-update package** (only `VERSION` + `device/`, no `install.sh`); for a manual install use the source archive above. The panel's Update downloads and installs it automatically.
+- A mirror only helps the install download; the in-panel Update still queries GitHub Releases. Offline devices use `~/.config/fht-qam/update-feed` pointing at a LAN/self-hosted `update.json` (see the usage manual).
+
+This installs `~/.local/share/umeframe-quick-panel/` (code), `~/.config/systemd/user/fht-qam.service` and starts it. The daemon retries the CDP connection every 3 s, so installing while SteamVR is off is fine. Open the QAM from the dashboard's battery icon: the hand tab sits to the right of `?`. The binary accepts no root privileges and never writes outside the user's home.
 
 Uninstall / diagnostics:
 

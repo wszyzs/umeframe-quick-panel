@@ -49,25 +49,51 @@
 
 ## 安装（在 Steam Frame 上，普通 `steamos` 用户，无需 sudo）
 
+### 方式 A：GitHub 联网安装
+
 ```bash
-# 把本目录拷到 Frame，例如 ~/umeframe-quick-panel
-cd ~/umeframe-quick-panel
-sh install.sh
+# A1. git clone
+cd ~
+git clone https://github.com/wszyzs/umeframe-quick-panel.git
+cd umeframe-quick-panel && sh install.sh
+
+# A2. 没有 git：直接下载源码压缩包
+cd ~
+curl -fL -o uqp.tar.gz https://github.com/wszyzs/umeframe-quick-panel/archive/refs/heads/main.tar.gz
+mkdir -p umeframe-quick-panel && tar xzf uqp.tar.gz -C umeframe-quick-panel --strip-components=1
+cd umeframe-quick-panel && sh install.sh
 ```
 
-安装内容（全在用户目录）：
+### 方式 B：镜像源安装
+
+镜像只需替换源码包地址（在 GitHub 地址前加镜像前缀）：
+
+```bash
+MIRROR=https://gh-proxy.com/      # 示例：GitHub 加速前缀，可换成 https://ghproxy.net/ 等你信任的镜像
+cd ~
+curl -fL -o uqp.tar.gz "${MIRROR}https://github.com/wszyzs/umeframe-quick-panel/archive/refs/heads/main.tar.gz"
+mkdir -p umeframe-quick-panel && tar xzf uqp.tar.gz -C umeframe-quick-panel --strip-components=1
+cd umeframe-quick-panel && sh install.sh
+```
+
+- **阿里云**：`mirrors.aliyun.com` 不托管任意 GitHub 仓库（它的 github 镜像放的是 Linux 软件包/安装包），所以阿里云这条路是 **自建 OSS 镜像**：把 `main.tar.gz`（或 Release 的 `umeframe-quick-panel-<ver>.tar.gz` 自更新包）传到自己的 OSS bucket，命令里把地址换成
+  `https://<bucket>.oss-cn-<region>.aliyuncs.com/umeframe-quick-panel/main.tar.gz` 即可；也可以在阿里云效/Gitee 上镜像本仓库后 `git clone` 那个地址。
+- 已经拿到源码目录也可以直接 scp 到 Frame，`cd umeframe-quick-panel && sh install.sh`（设备无外网时的推荐做法）。
+- Release 里的 `umeframe-quick-panel-<ver>.tar.gz` 是**自更新包**（只有 `VERSION` + `device/`、没有 `install.sh`），手动安装请用上面的源码包；它在面板的“更新”里自动下载安装。
+- 镜像只影响安装下载；面板内的“更新”仍访问 GitHub Releases，设备无外网时用 `~/.config/fht-qam/update-feed` 指向局域网/自建 `update.json`（见“完整使用说明”§8）。
+
+安装写入以下用户目录（全部在用户目录内）：
 
 ```text
 ~/.local/share/umeframe-quick-panel/   代码（fht_qamd.py、fht_qam.js、lang/）
 ~/.config/fht-qam/                     状态 state.json、日志 qam.log（可丢）
 ~/.local/share/umeframe-quick-panel-backup/   备份（manifest.json、files/）与 marker；独立于程序/状态目录，设置面板最下方显示该路径
-~/.config/systemd/user/fht-qam.service 用户级服务（Restart=on-failure）
+~/.config/systemd/user/fht-qam.service 用户级服务（Restart=always）
 ```
 
-`install.sh` 会等守护进程的 `/health` 就绪。之后戴头显打开 QAM，在 `?` 右侧点手形标签即可。
-若装的时候 SteamVR 没开，守护进程会每 3 秒重试 CDP 连接，SteamVR 起来后自动注入，不需要重装。
+`install.sh` 会等守护进程的 `/health` 就绪。之后戴头显打开 QAM（底栏电池图标的快速菜单），手形标签在 `?` 右侧。若安装时 SteamVR 没开，守护进程会每 3 秒重试 CDP 连接，SteamVR 起来后自动注入，不需要重装。
 
-**单手开关**（强制左/右、永久关闭/开启左/右）需要先应用可选驱动补丁，见 [`device/patch/README.md`](device/patch/README.md)。
+**单手开关**（强制左/右、永久关闭/开启左/右）需要应用可选驱动补丁，见 [`device/patch/README.md`](device/patch/README.md)。
 不打补丁时这些按钮置灰并提示，其余功能全部可用。
 
 ## 卸载 / 诊断
