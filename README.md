@@ -130,6 +130,10 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 * `node --check device/fht_qam.js` 通过；驱动补丁在设备上真实编译通过。
 
 
+## 界面缩放
+
+面板按 540px 设计宽度排版；注入 QAM 后按真实内容 wrapper 的宽度等比缩放（`transform: scale(k)`，k = wrapper宽/540，限制 0.45–1.6），不改变设计布局，不再把字号/行压扁挤在一起；QAM 尺寸变化时自动重算。
+
 ## 更新渠道（Stable / Beta）
 
 面板设置里新增 **更新渠道**：
@@ -144,6 +148,16 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 * 打包：`python3 tools/make_release.py` 生成 `dist/umeframe-quick-panel-<ver>.tar.gz`、`dist/update.json`、`dist/SHA256SUMS`。
 * 发布：`GH_TOKEN=... python3 tools/publish.py`（或 `--prerelease` 发 beta）：用 Git Data API 提交全部源码到 `main`，创建 `v<ver>` Release 并上传 tarball / `update.json` / `SHA256SUMS`；`UPDATE_REPO_DEFAULT` 会自动改成发布账号。推一个 `v*` tag 也会触发 `.github/workflows/release.yml` 自动打包发布（tag 带 `-` 自动标 pre-release → Beta 渠道）。
 * 本地测试：`tests/test_daemon.py` 覆盖版本比较、双渠道选择、draft/prerelease 过滤、digest/update.json 校验、安装（文件替换、VERSION 更新、update.tmp 清理）、错误校验和与路径穿越拒绝。
+
+
+**仓库与发布**：<https://github.com/wszyzs/umeframe-quick-panel> ・
+稳定版 Release <https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.2.0> ・
+Beta 预发布 <https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.2.1-beta.1>（同代码，仅版本号不同，用于验证 Beta 渠道）。
+
+真机验证（Frame 10.35.78.1，无外网）：通过 `~/.config/fht-qam/update-feed` 指向局域网 `update.json`（格式见上），
+在面板/API 切到 Beta → `check_update` 找到 0.2.1-beta.1 → `update_install` 下载并校验 SHA-256 → 替换 `~/.local/share/umeframe-quick-panel/`
+并自动重启服务，`/api/state.version` 变为 `0.2.1-beta.1`；切回 Stable 后因已装版本更高显示“已是最新”，不降级。
+设备当前无外网 DNS（仅 10.35.78.0/24 AP 网段），默认走 GitHub API 的检查会报名称解析失败；联网后或配置 LAN feed 即可。
 
 ## 目录
 

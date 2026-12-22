@@ -1550,7 +1550,7 @@ def main(argv=None):
 
     panel = QuickPanel(home=args.home)
     setup_logging(panel.qp_cfg / "qam.log", args.verbose)
-    log.info("starting UmeFrame Quick Panel daemon v%s (home=%s)", VERSION, panel.home)
+    log.info("starting UmeFrame Quick Panel daemon v%s (home=%s)", panel.version(), panel.home)
 
     stop_event = threading.Event()
     ports = [int(x) for x in os.environ.get("FHT_QAM_CDP_PORTS", "8081,9222").split(",") if x.strip()]
