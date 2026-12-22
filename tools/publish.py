@@ -164,7 +164,8 @@ def ensure_release(owner, branch, prerelease):
         "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
         "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
         "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
-        "\n\nBuilt entirely by 大肥鱼.\n" + "See README.md for install and the per-hand driver patch." % ver
+        "\n\nBuilt entirely by 大肥鱼.\n\n"
+        "See README.md for install and the per-hand driver patch." % ver
     )
     rels = req("GET", base + "/releases?per_page=50")[1]
     existing = next((r for r in rels if r.get("tag_name") == tag), None)
