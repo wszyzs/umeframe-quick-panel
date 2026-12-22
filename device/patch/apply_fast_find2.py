@@ -72,6 +72,7 @@ def apply(root):
             return imgs[k].data && cam.search && cam.cadence.due(cam.tracks[0].active + cam.tracks[1].active, 1);
         };
 ''', '''        const bool qp_boost = (in.boost & 3) != 0;
+        const bool qp_all_cams = qp_boost && (++qp_boost_tick_ % 3 == 0);  // all cameras every 3rd boosted search (load balance)
         auto eligible = [&](size_t k) {
             const Cam& cam = *cams_[k];
             if (!imgs[k].data || !cam.search) return false;
@@ -81,7 +82,7 @@ def apply(root):
         };
 ''', "mediapipe-eligible")
     t = rep(t, "                if (!eligible(k) || !cam.meta || upper(cam) != side_pass) continue;\n",
-            "                if (!eligible(k) || !cam.meta) continue;\n                if (!qp_boost && upper(cam) != side_pass) continue;  // Quick Panel find boost: all search cameras in one batch\n",
+            "                if (!eligible(k) || !cam.meta) continue;\n                if (!qp_all_cams && upper(cam) != side_pass) continue;  // Quick Panel find boost: all search cameras every 3rd search\n",
             "mediapipe-all-cam-batch")
     p.write_text(t, encoding="utf-8", newline="\n")
 

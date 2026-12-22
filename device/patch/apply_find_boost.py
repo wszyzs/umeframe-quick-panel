@@ -196,11 +196,11 @@ def patch_umetrack(text):
         "        const bool search = free_side && (urgent || (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval));\n",
         "        if (burst) interval = std::min(interval, 60.0);\n"
         "        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted\n"
-        "        // missing side(s) about every camera frame instead of the normal pacing. 35 ms keeps\n"
+        "        // missing side(s) every 60 ms (100 ms in the extended phase) instead of the normal pacing\n"
         "        // worst-case acquisition to ~1 frame + one finder pass; the finder is capped at ~30x/s.\n"
         "        // After 1.5 s without a confirmed hand (bit 4) the interval relaxes to 60 ms until found, up to 4.5 s.\n"
         "        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;\n"
-        "        if (qp_boost_missing) interval = std::min(interval, (in.boost & 4) ? 60.0 : 35.0);\n"
+        "        if (qp_boost_missing) interval = std::min(interval, (in.boost & 4) ? 100.0 : 60.0);\n"
         "        const bool qp_boost_due = qp_boost_missing &&\n"
         "            (last_search_ == Clock::time_point{} || since >= interval);\n"
         "        const bool search = free_side && (urgent || qp_boost_due ||\n"
