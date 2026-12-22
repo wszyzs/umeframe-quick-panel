@@ -204,6 +204,12 @@ def main():
         print("ok: native tab switches away and back")
         wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 8, "first-run settings")
         print("ok: first run opens settings")
+        # the settings modal (incl. the Modify and Back Up button at its top) must fit inside the QAM pane
+        rects = cdp.ev("(function(){var sr=" + SR + ";var a=sr.getElementById('applyBtn').getBoundingClientRect();var m=sr.getElementById('settingsBackdrop').querySelector('.modal').getBoundingClientRect();return JSON.stringify({a:[a.top,a.bottom],m:[m.top,m.bottom],vh:innerHeight});})()")
+        import json as _json
+        r = _json.loads(rects)
+        assert r["a"][0] >= 0 and r["a"][1] <= r["vh"], r
+        assert r["m"][0] >= 0 and r["m"][1] <= r["vh"] + 1, r
 
         # 3) apply backup through a real button click
         cdp.ev(SR + ".getElementById('applyBtn').click()")

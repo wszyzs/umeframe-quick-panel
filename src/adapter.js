@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.0';
+  var QP_VERSION = '0.2.0-2';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -283,7 +283,15 @@
       '.note{font-size:14px}' +
       '.no-backup-warning{font-size:14px}' +
       '.perhand-note{margin:8px 0 0;color:#ffb35c;font-size:14px;line-height:1.5}' +
-      '.toast{position:absolute;bottom:24px}';
+      '.toast{position:absolute;bottom:24px}' +
+      /* The host is a transformed (scaled) box, so position:fixed children are
+       * laid out against the host, not against the real viewport. Size the
+       * settings/dialog modals against the host too (vh would be unscaled and
+       * push the top of the modal, e.g. the backup button, out of view). */
+      '.backdrop{padding:10px}' +
+      '.modal{width:100%;max-width:100%;max-height:100%;box-sizing:border-box;padding:22px 24px 20px}' +
+      '.closed-overlay{padding:10px}' +
+      '.closed-box{max-height:100%;overflow:auto}';
     shadow.innerHTML = '<style>' + PANEL_CSS + OVERRIDE_CSS + '</style>' + PANEL_HTML;
     var mockTabbar = shadow.querySelector('.tabbar');
     if (mockTabbar) mockTabbar.remove();
@@ -683,6 +691,13 @@
     w.appendChild(host);
     p.scroll.appendChild(w);
     wrapperEl = w;
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        if (wrapperEl._fhtRO) wrapperEl._fhtRO.disconnect();
+        wrapperEl._fhtRO = new ResizeObserver(function () { if (active) applyScale(); });
+        wrapperEl._fhtRO.observe(wrapperEl);
+      } catch (e) {}
+    }
   }
 
   function showMine(p) {

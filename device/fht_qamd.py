@@ -267,15 +267,17 @@ class WebSocket:
             self.sock = None
 
 
-def discover_cdp(ports):
-    """Return the best GamepadUI page websocket URL from /json/list.
+def discover_cdp_targets(ports):
+    """Return all websocket URLs of the best GamepadUI target class from /json/list.
 
     On the Steam Frame the Quick Access Menu is rendered in its own CEF
     overlay page (`vrOverlayKey=valve.steam.gamepadui.barpopup`, inside
     #QuickAccess-Menu). That page exists even while the QAM is closed, so the
-    injected script can wait there for the QAM to open.
+    injected script can wait there for the QAM to open. Several barpopup
+    targets can exist at once (old overlays linger after a reload / dashboard
+    restart), so every equally-best target is returned and injected.
     """
-    best = None
+    found = []
     for port in ports:
         try:
             with urllib.request.urlopen("http://127.0.0.1:%d/json/list" % port, timeout=1.5) as r:
@@ -305,9 +307,17 @@ def discover_cdp(ports):
                     score -= 30
             if "steam" in title or "qam" in title:
                 score += 1
-            if best is None or score > best[0]:
-                best = (score, t["webSocketDebuggerUrl"])
-    return best[1] if best else None
+            found.append((score, t["webSocketDebuggerUrl"]))
+    if not found:
+        return []
+    top = max(s for s, _ in found)
+    return [u for s, u in found if s == top]
+
+
+def discover_cdp(ports):
+    """Return one best GamepadUI page websocket URL (compatibility helper)."""
+    urls = discover_cdp_targets(ports)
+    return urls[0] if urls else None
 
 
 class Injector(threading.Thread):
@@ -320,8 +330,7 @@ class Injector(threading.Thread):
         self.interval = interval
         self.stop_event = stop_event or threading.Event()
         self._cache = (None, None)
-        self._ws_url = None
-        self._ws = None
+        self._conns = {}  # ws_url -> WebSocket
         self._msg_id = 0
         self._last_error = None
 
@@ -332,9 +341,7 @@ class Injector(threading.Thread):
             self._cache = (key, self.js_path.read_text(encoding="utf-8"))
         return self._cache[1]
 
-    def _evaluate(self, source: str):
-        if self._ws is None or self._ws.sock is None:
-            raise ConnectionError("not connected")
+    def _evaluate(self, ws, source: str):
         self._msg_id += 1
         mid = self._msg_id
         cmd = json.dumps({
@@ -342,10 +349,10 @@ class Injector(threading.Thread):
             "method": "Runtime.evaluate",
             "params": {"expression": source, "returnByValue": False, "awaitPromise": False},
         })
-        self._ws.send(cmd)
+        ws.send(cmd)
         deadline = time.time() + 8.0
         while time.time() < deadline:
-            msg = json.loads(self._ws.recv(timeout=max(0.2, deadline - time.time())))
+            msg = json.loads(ws.recv(timeout=max(0.2, deadline - time.time())))
             if msg.get("id") == mid:
                 if "error" in msg:
                     raise RuntimeError("CDP error: %s" % msg["error"])
@@ -355,37 +362,47 @@ class Injector(threading.Thread):
                 return
         raise TimeoutError("CDP evaluate timed out")
 
-    def _disconnect(self):
-        if self._ws is not None:
+    def _drop(self, url):
+        ws = self._conns.pop(url, None)
+        if ws is not None:
             try:
-                self._ws.close()
+                ws.close()
             except Exception:
                 pass
-        self._ws = None
-        self._ws_url = None
 
     def run(self):
         while not self.stop_event.is_set():
             try:
-                url = discover_cdp(self.ports)
-                if not url:
+                urls = discover_cdp_targets(self.ports)
+                if not urls:
                     raise ConnectionError("no GamepadUI CDP target")
-                if url != self._ws_url:
-                    self._disconnect()
-                    ws = WebSocket(url)
-                    ws.connect()
-                    self._ws = ws
-                    self._ws_url = url
-                    log.info("CDP connected: %s", url)
-                self._evaluate(self._source())
+                source = self._source()
+                for url in urls:
+                    try:
+                        ws = self._conns.get(url)
+                        if ws is None:
+                            ws = WebSocket(url)
+                            ws.connect()
+                            self._conns[url] = ws
+                            log.info("CDP connected: %s", url)
+                        self._evaluate(ws, source)
+                    except Exception as exc:  # noqa: BLE001
+                        if str(exc) != self._last_error:
+                            log.warning("injector (%s): %s", url[-24:], exc)
+                            self._last_error = str(exc)
+                        self._drop(url)
+                # forget connections to targets that vanished
+                for url in list(self._conns):
+                    if url not in urls:
+                        self._drop(url)
                 self._last_error = None
             except Exception as exc:  # noqa: BLE001 - keep daemon alive
                 if str(exc) != self._last_error:
                     log.warning("injector: %s", exc)
                     self._last_error = str(exc)
-                self._disconnect()
             self.stop_event.wait(self.interval)
-        self._disconnect()
+        for url in list(self._conns):
+            self._drop(url)
 
 
 # --------------------------------------------------------------------------- core logic
