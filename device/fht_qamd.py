@@ -533,6 +533,24 @@ class QuickPanel:
     def update_repo(self) -> str:
         return (os.environ.get("FHT_QAM_UPDATE_REPO") or UPDATE_REPO_DEFAULT).strip()
 
+    def update_feed(self) -> str:
+        """Optional self-hosted / LAN update feed (update.json URL) overriding GitHub.
+
+        Sources: env FHT_QAM_UPDATE_FEED, then ~/.config/fht-qam/update-feed (one URL line).
+        Feed format: {"channels": {"stable": {...}, "beta": {...}}} where each entry has
+        version, file or url, sha256, optional notes/size.
+        """
+        for v in (os.environ.get("FHT_QAM_UPDATE_FEED"),):
+            if v and v.strip():
+                return v.strip()
+        try:
+            v = (self.qp_cfg / "update-feed").read_text(encoding="utf-8").strip()
+            if v:
+                return v
+        except Exception:
+            pass
+        return ""
+
     def _http_json(self, url: str):
         req = urllib.request.Request(url, headers={
             "User-Agent": "umeframe-quick-panel/" + self.version(),
@@ -1153,6 +1171,38 @@ class QuickPanel:
         st = self.state()
         channel = st.get("updateChannel", "stable")
         repo = self.update_repo()
+        feed_url = self.update_feed()
+        if feed_url:
+            try:
+                feed = self._http_json(feed_url)
+            except Exception as exc:  # noqa: BLE001
+                raise ActionError("update check failed: %s" % exc)
+            info = {
+                "checkedAt": int(time.time() * 1000), "channel": channel, "repo": repo,
+                "feed": feed_url, "latestVersion": None, "available": False, "url": None,
+                "notes": "", "assetName": None, "downloadUrl": None, "sha256": None, "size": None,
+            }
+            entry = None
+            if isinstance(feed, dict):
+                chans = feed.get("channels")
+                if isinstance(chans, dict):
+                    entry = chans.get(channel)
+                elif feed.get("version") and feed.get("channel", "stable") in (channel, "stable"):
+                    entry = feed
+            if isinstance(entry, dict) and parse_version(str(entry.get("version", ""))) is not None:
+                ver = str(entry["version"]).lstrip("vV")
+                info["latestVersion"] = ver
+                info["notes"] = str(entry.get("notes", ""))[:2000]
+                if version_gt(ver, self.version()):
+                    file_name = entry.get("file")
+                    dl = entry.get("url") or (urllib.parse.urljoin(feed_url, str(file_name)) if file_name else None)
+                    info["available"] = True
+                    info["assetName"] = file_name or ("umeframe-quick-panel-%s.tar.gz" % ver)
+                    info["downloadUrl"] = dl
+                    info["size"] = entry.get("size")
+                    info["sha256"] = str(entry.get("sha256", "")).strip().lower() or None
+            st["updateInfo"] = info
+            return {"updateInfo": info}
         try:
             rels = self._http_json("https://api.github.com/repos/%s/releases?per_page=30" % repo)
         except Exception as exc:  # noqa: BLE001

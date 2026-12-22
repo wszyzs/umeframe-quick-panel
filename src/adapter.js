@@ -17,14 +17,18 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.1';
+  var QP_VERSION = '0.2.0';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
   var PANEL_ID = 'fht-qam-panel';
   var HOST_ID = 'fht-qam-root';
 
-  if (window.__fhtQam && window.__fhtQam.v === 1) { window.__fhtQam.ensure(); return; }
+  if (window.__fhtQam && window.__fhtQam.v === 1) {
+    if (window.__fhtQam.version === QP_VERSION) { window.__fhtQam.ensure(); return; }
+    /* a newer bundle replaced an older injected build: tear the old one down cleanly */
+    try { if (typeof window.__fhtQam.teardown === 'function') window.__fhtQam.teardown(); } catch (e) {}
+  }
 
   var i18n = BUILT_I18N;
 
@@ -260,7 +264,7 @@
     if (shadow) return;
     host = document.createElement('div');
     host.id = HOST_ID;
-    host.style.cssText = 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;width:100%;height:100%;';
+    host.style.cssText = 'display:flex;flex-direction:column;flex:0 0 auto;min-height:0;min-width:0;transform-origin:top left;';
     shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
     var OVERRIDE_CSS =
       ':host{all:initial;color-scheme:dark;font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}' +
@@ -707,6 +711,27 @@
         tb.className = classList(tb).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
       }
     });
+    applyScale();
+  }
+
+  /* The panel is laid out for a 540px-wide QAM pane (same as preview.html).
+   * Real QAM panes come in other widths/heights, so scale the whole shadow UI
+   * uniformly to fit instead of letting the CSS crush/wrap into each other. */
+  var DESIGN_W = 540;
+  function applyScale() {
+    if (!wrapperEl || !host) return;
+    var w = wrapperEl.clientWidth || 0;
+    var h = wrapperEl.clientHeight || 0;
+    if (w < 80) return;
+    var k = Math.max(0.45, Math.min(1.6, w / DESIGN_W));
+    if (h < 80) h = Math.round(DESIGN_W * 1.6);
+    var next = { k: k, w: Math.round(w / k), h: Math.round(h / k) };
+    if (host._fhtScale && host._fhtScale.k === next.k && host._fhtScale.w === next.w && host._fhtScale.h === next.h) return;
+    host._fhtScale = next;
+    host.style.transform = 'scale(' + k.toFixed(4) + ')';
+    host.style.transformOrigin = 'top left';
+    host.style.width = next.w + 'px';
+    host.style.height = next.h + 'px';
   }
 
   function hideMine(p) {
@@ -795,6 +820,7 @@
     observer = new MutationObserver(scheduleSync);
     observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
     document.addEventListener('click', onTablistClick, true);
+    window.addEventListener('resize', function () { try { if (active) applyScale(); } catch (e) {} });
     syncTimer = setInterval(function () { try { sync(); } catch (e) {} }, 1500);
   }
 
@@ -806,7 +832,20 @@
     v: 1, version: QP_VERSION, api: API, ensure: ensure, activate: activate,
     open: function () { activate(true); },
     close: function () { activate(false); },
-    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl }; }
+    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl, scale: host && host._fhtScale || null }; },
+    teardown: function () {
+      active = false;
+      if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
+      if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+      try { document.removeEventListener('click', onTablistClick, true); } catch (e) {}
+      var p = qamParts();
+      if (p) p.wrappers.forEach(function (w) { if (w.style.display === 'none') w.style.display = ''; });
+      [PANEL_ID, TAB_ID, HOST_ID].forEach(function (id) {
+        var n = document.getElementById(id);
+        if (n && n.parentNode) n.parentNode.removeChild(n);
+      });
+      try { window.__fhtQam = null; } catch (e) {}
+    }
   };
   startObserver();
   sync();

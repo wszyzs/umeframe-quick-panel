@@ -428,6 +428,31 @@ class PanelTest(unittest.TestCase):
         self.assertIn("bad archive", r["error"])
         self.assertFalse((self.install / "fht_qamd.py").exists())
 
+    def test_update_feed_override(self):
+        """Self-hosted / LAN feed (update.json with channels) works without GitHub API."""
+        os.environ["FHT_QAM_UPDATE_FEED"] = "http://10.0.0.5:18080/update.json"
+        try:
+            feed = {"channels": {
+                "stable": {"version": "0.2.0", "file": "s.tar.gz", "sha256": "a" * 64},
+                "beta": {"version": "0.2.1-beta.1", "file": "b.tar.gz", "sha256": "b" * 64, "notes": "beta notes"},
+            }}
+            self.panel._http_json = lambda url: feed
+            r = self.do("check_update")
+            self.assertTrue(r["ok"], r)
+            self.assertFalse(r["updateInfo"]["available"])
+            self.assertEqual(r["updateInfo"]["latestVersion"], "0.2.0")
+            self.assertEqual(r["updateInfo"]["feed"], "http://10.0.0.5:18080/update.json")
+            self.do("set_update_channel", channel="beta")
+            r = self.do("check_update")
+            info = r["updateInfo"]
+            self.assertTrue(info["available"])
+            self.assertEqual(info["latestVersion"], "0.2.1-beta.1")
+            self.assertEqual(info["downloadUrl"], "http://10.0.0.5:18080/b.tar.gz")
+            self.assertEqual(info["sha256"], "b" * 64)
+            self.assertEqual(info["notes"], "beta notes")
+        finally:
+            os.environ.pop("FHT_QAM_UPDATE_FEED", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
