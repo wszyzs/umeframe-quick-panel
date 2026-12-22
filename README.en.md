@@ -51,7 +51,7 @@ cd umeframe-quick-panel && sh install.sh
 
 ```bash
 cd ~
-curl -fL -o uqp.tar.gz https://cdn.jsdelivr.net/gh/wszyzs/umeframe-quick-panel@main/install-bundle.tar.gz
+curl -fL -o uqp.tar.gz https://cdn.jsdelivr.net/gh/wszyzs/umeframe-quick-panel@9b58051f006e1d413b92007a5494f199447f997b/install-bundle.tar.gz
 mkdir -p umeframe-quick-panel && tar xzf uqp.tar.gz -C umeframe-quick-panel
 cd umeframe-quick-panel && sh install.sh
 ```
