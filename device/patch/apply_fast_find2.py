@@ -41,7 +41,7 @@ def apply(root):
         // tried before the full frame detector); landmark-verify detector seeds so they are not rejected as
         // guessed poses, which is what made the first Force press slow.
         if (job->search && (boost_ & 3) && missing) {
-            job->in.verify_detector_seeds = true;
+            // verify_detector_seeds left off: landmark-verify drops good Meta finds when the crop angle is off
             for (int s = 0; s < 2; ++s) {
                 if (!(boost_ & (1u << s)) || !(missing & (1u << s))) continue;
                 if (!room_ || !(ctl_valid_ & (1u << s))) continue;
@@ -67,6 +67,8 @@ def apply(root):
 
     p = root / "src/backends/mediapipe/mediapipe_backend.cpp"
     t = p.read_text(encoding="utf-8")
+    t = rep(t, "        if (searching_now && in.search_hint && (!meta_direct_ || in.verify_detector_seeds)) {\n",
+            "        if (searching_now && in.search_hint && (!meta_direct_ || in.verify_detector_seeds || (in.boost & 3))) {\n", "mediapipe-hint-in-direct-mode")
     old_proc = "    BackendOutput process(const BackendInput& in) override {\n"
     t = rep(t, old_proc, old_proc + "        boost_ = in.boost;\n", "mediapipe-boost-set")
     old = ("        auto eligible = [&](size_t k) {\n"
