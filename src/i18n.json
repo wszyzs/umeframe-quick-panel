@@ -86,7 +86,8 @@
     "updateAvailable": "Update available: v{v}",
     "upToDate": "You are on the latest version of this channel",
     "backupPathLabel": "Backup location: {p}",
-    "netError": "Connection to the panel service failed"
+    "netError": "Connection to the panel service failed",
+    "cancelLockout": "Controller lockout active · tap to end"
   },
   "zh": {
     "docTitle": "摄像头手追 · UmeFrame QAM",
@@ -174,7 +175,8 @@
     "updateAvailable": "有可用更新：v{v}",
     "upToDate": "当前渠道已是最新版本",
     "backupPathLabel": "备份位置：{p}",
-    "netError": "连接面板服务失败"
+    "netError": "连接面板服务失败",
+    "cancelLockout": "手柄屏蔽中 · 点击退出"
   },
   "zh-Hant": {
     "docTitle": "攝影機手部追蹤 · UmeFrame QAM",
@@ -262,6 +264,7 @@
     "updateAvailable": "有可用更新：v{v}",
     "upToDate": "目前頻道已是最新版本",
     "backupPathLabel": "備份位置：{p}",
-    "netError": "連線至面板服務失敗"
+    "netError": "連線至面板服務失敗",
+    "cancelLockout": "手柄禁止中 · 點擊退出"
   }
 }

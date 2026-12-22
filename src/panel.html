@@ -52,15 +52,15 @@
     display:flex;flex-direction:column;overflow:hidden;
   }
   .panel-head{
-    padding:36px 46px 12px;
+    padding:20px 46px 6px;
     display:flex;align-items:flex-start;justify-content:space-between;gap:20px;
   }
-  .title{font-size:52px;font-weight:800;letter-spacing:.5px;line-height:1.08}
-  .subtitle{margin-top:10px;color:var(--muted);font-size:22px;font-weight:600}
+  .title{font-size:38px;font-weight:800;letter-spacing:.5px;line-height:1.08}
+  .subtitle{margin-top:4px;color:var(--muted);font-size:17px;font-weight:600}
   .no-backup-warning{margin-top:12px;color:#ff5c5c;font-size:15px;line-height:1.45;font-weight:700;max-width:620px}
   .no-backup-warning.hidden{display:none}
   .gear{
-    width:58px;height:58px;border-radius:17px;flex:0 0 auto;
+    width:52px;height:52px;border-radius:16px;flex:0 0 auto;
     border:1px solid var(--line-strong);background:#151c27;color:#d5deec;
     display:flex;align-items:center;justify-content:center;cursor:pointer;
     transition:background .15s, border-color .15s, transform .12s;
@@ -84,11 +84,11 @@
 
   .row{
     display:flex;align-items:center;justify-content:space-between;gap:24px;
-    min-height:78px;
+    min-height:64px;
   }
-  .row-label{font-size:24px;font-weight:600;color:var(--text);line-height:1.25}
+  .row-label{font-size:21px;font-weight:600;color:var(--text);line-height:1.25}
   .section{
-    margin:26px 0 10px;font-size:23px;font-weight:700;color:var(--muted);
+    margin:16px 0 8px;font-size:20px;font-weight:700;color:var(--muted);
     display:flex;align-items:center;gap:12px;
   }
   .section::after{content:"";flex:1;height:1px;background:var(--line)}
@@ -117,12 +117,12 @@
   }
 
   /* force buttons */
-  .force-row{display:flex;gap:14px;margin-top:6px}
+  .force-row{display:flex;gap:14px;margin-top:4px}
   .force-btn{
-    flex:1;min-height:68px;border-radius:20px;
+    flex:1;min-height:88px;border-radius:22px;
     border:1px solid var(--line-strong);
     background:#1a2331;color:#e8effa;
-    font-size:23px;font-weight:700;cursor:pointer;
+    font-size:26px;font-weight:700;cursor:pointer;
     transition:background .15s, border-color .15s, box-shadow .15s, opacity .15s, transform .1s;
   }
   .force-btn:hover:not(:disabled){background:#233248;border-color:#557399}
@@ -133,8 +133,8 @@
     box-shadow:0 0 0 1px rgba(107,184,255,.35) inset, 0 6px 22px rgba(31,156,255,.28);
   }
   .force-btn:disabled{opacity:.38;cursor:not-allowed}
-  .force-row-second{margin-top:26px}
-  .force-both{position:relative;overflow:hidden;min-height:74px;font-size:24px}
+  .force-row-second{margin-top:16px}
+  .force-both{position:relative;overflow:hidden;min-height:92px;font-size:27px}
   .force-both .segments{
     position:absolute;inset:0;display:flex;gap:4px;padding:0;z-index:0;pointer-events:none;
   }
@@ -153,7 +153,7 @@
     position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:12px;
   }
   .force-both .count{
-    font-variant-numeric:tabular-nums;font-size:20px;font-weight:700;
+    font-variant-numeric:tabular-nums;font-size:21px;font-weight:700;
     padding:2px 10px;border-radius:10px;background:rgba(0,0,0,.28);color:#d8e9ff;
   }
   .force-both[data-progress="3"]{border-color:#6bb8ff}
@@ -167,32 +167,36 @@
   }
 
   /* cooldown */
-  .cooldown{margin:24px 0 4px}
-  .cooldown-line{display:flex;justify-content:space-between;align-items:baseline;font-size:20px;color:var(--muted);margin-bottom:10px}
+  .cooldown{margin:14px 0 2px;border-radius:16px;padding:10px 12px;border:1px solid transparent;transition:background .15s,border-color .15s}
+  .cooldown.cancellable{cursor:pointer;background:#13263b;border-color:#33608f}
+  .cooldown.cancellable:hover{background:#193350;border-color:#66aef0}
+  .cooldown.cancellable:active{transform:scale(.995)}
+  .cooldown.cancellable .cooldown-line span{color:#bfe3ff}
+  .cooldown-line{display:flex;justify-content:space-between;align-items:baseline;font-size:18px;color:var(--muted);margin-bottom:8px}
   .cooldown-line b{color:#cbd7e7;font-weight:600;font-variant-numeric:tabular-nums}
   .bar{height:10px;border-radius:10px;background:#1d2532;overflow:hidden}
   .bar-fill{height:100%;width:0%;border-radius:10px;background:linear-gradient(90deg,#1f9cff,#6ac6ff);transition:width .1s linear}
 
   /* status card (non-interactive) */
   .status-card{
-    margin-top:26px;padding:22px 24px;border-radius:22px;
+    margin-top:14px;padding:16px 20px;border-radius:20px;
     background:var(--card);border:1px solid #222d3d;
     cursor:default;user-select:none;pointer-events:none;
   }
-  .status-kicker{font-size:18px;color:var(--dim);font-weight:600;letter-spacing:.3px}
-  .status-head{display:flex;align-items:center;gap:12px;margin-top:10px;font-size:26px;font-weight:800;line-height:1.2}
+  .status-kicker{font-size:16px;color:var(--dim);font-weight:600;letter-spacing:.3px}
+  .status-head{display:flex;align-items:center;gap:12px;margin-top:6px;font-size:22px;font-weight:800;line-height:1.2}
   .dot{width:12px;height:12px;border-radius:50%;flex:0 0 auto;background:var(--green);box-shadow:0 0 12px rgba(57,213,138,.6);transition:background .2s}
   .dot.off{background:#667386;box-shadow:none}
-  .status-grid{display:grid;grid-template-columns:150px 1fr;gap:12px 18px;margin-top:18px;font-size:20px;color:var(--muted)}
+  .status-grid{display:grid;grid-template-columns:150px 1fr;gap:8px 18px;margin-top:10px;font-size:18px;color:var(--muted)}
   .status-grid b{color:#dbe4f1;font-weight:500}
   .status-grid b.ok{color:var(--green)}
   .status-grid b.bad{color:#8d99aa}
 
   /* open button */
   .open-btn{
-    width:100%;min-height:66px;margin-top:24px;border-radius:18px;
+    width:100%;min-height:56px;margin-top:16px;border-radius:16px;
     border:1px solid #33608f;background:#13263b;color:#d9ecff;
-    font-size:22px;font-weight:700;cursor:pointer;
+    font-size:20px;font-weight:700;cursor:pointer;
     transition:background .15s, border-color .15s, transform .1s;
   }
   .open-btn:hover{background:#193350;border-color:#66aef0}
@@ -315,10 +319,10 @@
     .panel{margin-top:14px;border-radius:22px 22px 0 0}
     .panel-head{padding:22px 20px 6px}
     .scroll{padding:6px 20px 28px}
-    .title{font-size:38px}
+    .title{font-size:30px}
     .row-label{font-size:20px}
-    .force-btn{font-size:19px;min-height:58px}
-    .force-row-second{margin-top:20px}
+    .force-btn{font-size:21px;min-height:76px}
+    .force-row-second{margin-top:12px}
     .tabbar{padding:0 16px;height:96px}
     .tab{width:64px;height:60px}
     .tab svg{width:30px;height:30px}
@@ -365,9 +369,9 @@
             </button>
           </div>
 
-          <div class="cooldown">
+          <div class="cooldown" id="cooldownRow">
             <div class="cooldown-line">
-              <span data-i18n="cooldownLabel">Controller input lockout</span>
+              <span data-i18n="cooldownLabel" id="cooldownText">Controller input lockout</span>
               <b id="lockLabel">0.0s</b>
             </div>
             <div class="bar"><div class="bar-fill" id="lockBar"></div></div>

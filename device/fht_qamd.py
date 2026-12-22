@@ -1158,6 +1158,13 @@ class QuickPanel:
         except Exception as exc:  # noqa: BLE001
             log.debug("find boost fifo not available: %s", exc)
 
+    def act_cancel_force(self, payload=None):
+        """End the active Force lockout early (tap the lockout row while it is active)."""
+        if not self.state().get("force"):
+            return {}
+        self._end_force()
+        return {}
+
     def act_force(self, payload):
         self._require_modify()
         self._reject_in_90hz()

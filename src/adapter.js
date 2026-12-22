@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-7';
+  var QP_VERSION = '0.2.1-8';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -171,6 +171,13 @@
 
     var rem = remaining();
     var shielding = rem > 0;
+    if (el.cooldownRow) {
+      el.cooldownRow.classList.toggle('cancellable', shielding);
+      el.cooldownRow.setAttribute('role', shielding ? 'button' : 'group');
+      el.cooldownRow.title = shielding ? t('cancelLockout') : '';
+      el.cooldownRow.setAttribute('aria-label', shielding ? t('cancelLockout') : t('cooldownLabel'));
+      if (el.cooldownText) el.cooldownText.textContent = shielding ? t('cancelLockout') : t('cooldownLabel');
+    }
     forceBtns.forEach(function (btn) {
       var side = btn.getAttribute('data-force');
       var act = shielding && srv.force && srv.force.mode === side;
@@ -354,7 +361,8 @@
 
     el = {
       masterSwitch: $('masterSwitch'), forceBothBtn: $('forceBothBtn'), bothCount: $('bothCount'),
-      lockLabel: $('lockLabel'), lockBar: $('lockBar'), statusDot: $('statusDot'), statusText: $('statusText'),
+      lockLabel: $('lockLabel'), lockBar: $('lockBar'), cooldownRow: $('cooldownRow'), cooldownText: $('cooldownText'),
+      statusDot: $('statusDot'), statusText: $('statusText'),
       serviceState: $('serviceState'), permLeft: $('permLeft'), permRight: $('permRight'),
       permOnLeft: $('permOnLeft'), permOnRight: $('permOnRight'), gearBtn: $('gearBtn'),
       openUmeFrameBtn: $('openUmeFrameBtn'), toast: $('toast'),
@@ -435,6 +443,10 @@
       act('set_perm_on', { side: side, on: true });
     }
     el.permOnLeft.addEventListener('click', function () { togglePermanentEnable('left'); });
+    if (el.cooldownRow) el.cooldownRow.addEventListener('click', function () {
+      if (remaining() <= 0 || !srv || !srv.force) return;
+      act('cancel_force', {});
+    });
     el.permOnRight.addEventListener('click', function () { togglePermanentEnable('right'); });
 
     el.gearBtn.addEventListener('click', function () { el.settingsBackdrop.classList.add('show'); refresh(); });

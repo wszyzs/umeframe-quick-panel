@@ -442,6 +442,19 @@ class PanelTest(unittest.TestCase):
         self.do("force", side="both")
         self.assertEqual(len(calls), n)
 
+
+    def test_cancel_force_ends_lockout(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="both")["ok"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.assertIn("controllers_with_hands_right = false", self.driver())
+        self.assertTrue(self.do("cancel_force")["ok"])
+        st = self.panel.build_state()
+        self.assertIsNone(st["force"])
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+        self.assertIn("controllers_with_hands_right = true", self.driver())
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()
