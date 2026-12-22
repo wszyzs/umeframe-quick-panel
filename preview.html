@@ -1,0 +1,989 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UmeFrame Quick Panel · local preview (mock daemon)</title>
+<style>
+  html,body{height:100%;margin:0;background:radial-gradient(1200px 700px at 40% 0%,#0d131c 0%,#06080c 70%);color:#93a0b4;
+    font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
+  .fakeui{position:fixed;left:0;top:0;bottom:0;right:580px;display:flex;align-items:center;justify-content:center}
+  .fakeui .card{width:520px;max-width:86%;background:#0f141c;border:1px solid #1f2836;border-radius:24px;padding:26px 28px}
+  .fakeui h1{margin:0 0 8px;color:#e8f0fb;font-size:24px}
+  .fakeui p{margin:6px 0;font-size:15px;line-height:1.6}
+  .fakeui code{color:#9fd2ff}
+  .hint{position:fixed;left:34px;top:24px;font-size:13px;color:#6d7a8d}
+  #QuickAccess-Menu{position:fixed;right:24px;top:20px;bottom:20px;width:540px;display:flex;flex-direction:column;
+    background:#0a0d12;border:1px solid #1f2836;border-radius:20px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+  #qam-scroll{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+  .qam-wrapper{flex:1;min-height:0;display:none;flex-direction:column}
+  .qam-wrapper.qam-active{display:flex}
+  .qam-body{padding:30px;font-size:18px}
+  #qam-tablist{display:flex;gap:8px;align-items:center;padding:10px 16px;border-top:1px solid #1c2532;background:#0b0f15;flex:0 0 auto}
+  .qam-tab{width:54px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:#1a222e;
+    color:#c9d4e4;font-size:14px;cursor:pointer;border:1px solid #2a3648;position:relative}
+  .qam-tab.qam-tab-active{background:#223b58;color:#8ccaff;border-color:#3d6c9c}
+  .qam-tab svg{width:22px;height:22px}
+  .qam-note{padding:14px 20px 0;color:#6d7a8d;font-size:13px;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="hint">Local preview · real injected frontend · mock daemon API · not the Frame itself</div>
+<div class="fakeui">
+  <div class="card">
+    <h1>Fake QAM (GamepadUI) page</h1>
+    <p>Right side is a stand-in for <code>#QuickAccess-Menu</code> with a native-looking tab bar.</p>
+    <p>Click the <b>hand tab right of “?”</b> in the bottom-right tab bar to open <b>UmeFrame Quick Panel</b>.</p>
+    <p>All actions (Modify and Back Up, master, Force Both 0/3→3/3, permanent switches, language sync,
+       Restore…) talk to an in-page mock of <code>fht_qamd.py</code>. Refresh to reset.</p>
+    <p>On the device the same script is injected over the CEF/CDP port (≈8081) into
+       <code>valve.steam.gamepadui.barpopup</code>.</p>
+  </div>
+</div>
+<div id="QuickAccess-Menu">
+  <div id="qam-scroll">
+    <div class="qam-wrapper qam-active"><div id="quickaccess_content_1" class="qam-body">Battery (native tab stub)</div></div>
+    <div class="qam-wrapper"><div id="quickaccess_content_2" class="qam-body">Settings (native tab stub)</div></div>
+  </div>
+  <div id="qam-tablist" role="tablist">
+    <div role="tab" class="qam-tab qam-tab-active" aria-label="Battery" aria-selected="true" aria-controls="quickaccess_content_1" tabindex="0">B</div>
+    <div role="tab" class="qam-tab" aria-label="Settings" aria-selected="false" aria-controls="quickaccess_content_2" tabindex="0">S</div>
+    <div role="tab" class="qam-tab" aria-label="?" aria-selected="false" aria-controls="quickaccess_content_3" tabindex="0"><svg viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="13" stroke="currentColor" stroke-width="2.4"/><path d="M14 14a4 4 0 1 1 6 3.5c-1 .8-2 1.5-2 3" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="18" cy="25" r="1.4" fill="currentColor"/></svg></div>
+  </div>
+</div>
+<script>
+/* ---------------- mock daemon (same JSON shape as fht_qamd.py) ---------------- */
+(function () {
+  var S = {
+    lang: 'en', umeLang: 'en', modifiedApplied: false, backupExists: false, hasOpened: false,
+    compatible: true, ignoreVersionWarning: false, cooldownMs: 5000,
+    permanentOffLeft: false, permanentOffRight: false,
+    permanentEnableLeft: false, permanentEnableRight: false,
+    protectionDisabled: false, force: null, perHand: true,
+    master: true, service: 'running', backend: 'CDSP HMX', model: 'Meta Quest 3',
+    backupSnapshot: null, residual: false, damaged: false, restartNotice: false, popupBothOff: false,
+    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.2.0', updateChannel: 'stable', updateInfo: null
+  };
+  function snapshot() {
+    S.backupSnapshot = { umeLang: S.umeLang, permanentOffLeft: S.permanentOffLeft, permanentOffRight: S.permanentOffRight,
+      permanentEnableLeft: S.permanentEnableLeft, permanentEnableRight: S.permanentEnableRight, umeframeHz: 60 };
+  }
+  function state() {
+    var now = Date.now();
+    if (S.force && S.force.endsAt <= now) S.force = null;
+    var o = JSON.parse(JSON.stringify(S));
+    o.now = now;
+    o.markerPresent = S.modifiedApplied;
+    if (location.search.indexOf('noume') !== -1) { o.umeInstalled = false; o.master = false; }
+    return o;
+  }
+  function can() { return S.modifiedApplied && S.backupExists; }
+  function apply(p) {
+    switch (p.action) {
+      case 'backup_apply': { var had = S.backupExists; snapshot(); S.backupExists = true; S.modifiedApplied = true; return { hadBackup: had }; }
+      case 'set_master': {
+        if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' };
+        S.master = !!p.on;
+        if (!S.master) { S.permanentEnableLeft = false; S.permanentEnableRight = false; S.force = null; }
+        return {};
+      }
+      case 'force': {
+        if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' };
+        if (!S.master) return { ok: false, error: 'Camera hand tracking is off' };
+        if (p.side === 'left' && S.permanentOffLeft) return { ok: false, error: 'This hand is permanently disabled' };
+        if (p.side === 'right' && S.permanentOffRight) return { ok: false, error: 'This hand is permanently disabled' };
+        if (p.side === 'both' && (S.permanentOffLeft || S.permanentOffRight)) return { ok: false, error: 'This hand is permanently disabled' };
+        if (S.force) return {};
+        if (S.cooldownMs <= 0) return {};
+        S.force = { mode: p.side, endsAt: Date.now() + S.cooldownMs, totalMs: S.cooldownMs };
+        return {};
+      }
+      case 'set_perm_off': {
+        if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' };
+        var c = p.side === 'left' ? 'Left' : 'Right';
+        S['permanentOff' + c] = !!p.on;
+        if (p.on) S['permanentEnable' + c] = false;
+        if (S.permanentOffLeft && S.permanentOffRight) {
+          S.master = false; S.permanentOffLeft = false; S.permanentOffRight = false;
+          S.permanentEnableLeft = false; S.permanentEnableRight = false; S.force = null; S.popupBothOff = true;
+        }
+        return {};
+      }
+      case 'set_perm_on': {
+        if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' };
+        var c2 = p.side === 'left' ? 'Left' : 'Right';
+        if (p.on && !S.master) return { ok: false, error: 'Camera hand tracking is off' };
+        S['permanentEnable' + c2] = !!p.on;
+        if (p.on) S['permanentOff' + c2] = false;
+        return {};
+      }
+      case 'set_cooldown': { S.cooldownMs = Math.max(0, Math.min(60, Number(p.sec) || 0)) * 1000; return {}; }
+      case 'set_protection': { S.protectionDisabled = !!p.disabled; return {}; }
+      case 'set_lang': { S.lang = p.lang; return {}; }
+      case 'lang_sync': { if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' }; S.umeLang = S.lang; return {}; }
+      case 'restore': {
+        if (!S.backupSnapshot) return { ok: false, error: 'backup snapshot is invalid' };
+        var sn = S.backupSnapshot;
+        S.umeLang = sn.umeLang; S.permanentOffLeft = sn.permanentOffLeft; S.permanentOffRight = sn.permanentOffRight;
+        S.permanentEnableLeft = sn.permanentEnableLeft; S.permanentEnableRight = sn.permanentEnableRight;
+        S.modifiedApplied = false; S.force = null; S.popupBothOff = false; S.restartNotice = false;
+        return {};
+      }
+      case 'restore_residual': { if (!S.backupExists) return { ok: false }; S.modifiedApplied = false; return {}; }
+      case 'uninstall': { S.modifiedApplied = false; S.backupExists = false; return {}; }
+      case 'ack_popups': { S.restartNotice = false; S.popupBothOff = false; return {}; }
+      case 'opened': { S.hasOpened = true; return {}; }
+      case 'set_ignore_version_warning': { S.ignoreVersionWarning = !!p.value; return {}; }
+      case 'open_umeframe': { return {}; }
+      case 'set_update_channel': { S.updateChannel = p.channel === 'beta' ? 'beta' : 'stable'; S.updateInfo = null; return {}; }
+      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.2.0', available: false }; return { updateInfo: S.updateInfo }; }
+      case 'update_install': { return { ok: false, error: 'preview only' }; }
+      case 'ack_version_boot': { return {}; }
+      default: return { ok: false, error: 'unknown action' };
+    }
+  }
+  function respond(obj) { return Promise.resolve({ ok: true, json: function () { return Promise.resolve(obj); } }); }
+  var origFetch = window.fetch ? window.fetch.bind(window) : null;
+  window.fetch = function (url, opts) {
+    url = String(url);
+    if (url.indexOf('/api/state') !== -1 && (!opts || opts.method !== 'POST')) {
+      var st = state(); return respond({ ok: true, state: st, now: st.now });
+    }
+    if (url.indexOf('/api/action') !== -1) {
+      var payload = JSON.parse((opts && opts.body) || '{}');
+      var res = { ok: true };
+      try { var r = apply(payload) || {}; if (r.ok === false) res = r; else { for (var k in r) res[k] = r[k]; } }
+      catch (e) { res = { ok: false, error: String(e) }; }
+      var s2 = state(); res.state = s2; res.now = s2.now;
+      return respond(res);
+    }
+    return origFetch ? origFetch.apply(null, arguments) : Promise.reject(new Error('no fetch'));
+  };
+  window.__FHT_QAM_API__ = 'http://127.0.0.1:17872';
+})();
+</script>
+<script>
+/* UmeFrame Quick Panel — injected QAM frontend. Generated by tools/build.py; edit src/ and rebuild. */
+(function(){
+ 'use strict';
+ var PANEL_CSS = "\n  :host{\n    --bg:#06080c;\n    --device:#0a0d12;\n    --panel:#10141b;\n    --panel-2:#151b24;\n    --card:#141a23;\n    --line:#222b38;\n    --line-strong:#334156;\n    --text:#eef3fa;\n    --muted:#93a0b4;\n    --dim:#6d7a8d;\n    --blue:#1f9cff;\n    --blue-2:#1479d6;\n    --blue-deep:#0e4f8c;\n    --green:#39d58a;\n    --red:#ff5c5c;\n    --red-bg:#2a1216;\n    --red-line:#7a2a33;\n  }\n  *{box-sizing:border-box}\n  html,body{height:100%;margin:0}\n  body{\n    background:radial-gradient(1200px 800px at 50% 0%, #0d131c 0%, var(--bg) 70%);\n    color:var(--text);\n    font-family:\"Segoe UI\",\"Noto Sans SC\",\"Microsoft YaHei\",system-ui,-apple-system,sans-serif;\n    overflow:hidden;\n  }\n  button{font:inherit}\n  .stage{height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}\n  .device{\n    width:1020px;max-width:100%;height:1410px;max-height:100%;\n    background:var(--device);\n    border:1px solid #161c26;\n    border-radius:36px;\n    box-shadow:0 40px 120px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.03);\n    display:flex;flex-direction:column;overflow:hidden;\n  }\n  .qam{flex:1;min-height:0;display:flex;flex-direction:column;margin:0 88px}\n  .panel{\n    flex:1;min-height:0;margin-top:56px;\n    background:var(--panel);\n    border:1px solid #1f2836;\n    border-bottom:0;\n    border-radius:30px 30px 0 0;\n    display:flex;flex-direction:column;overflow:hidden;\n  }\n  .panel-head{\n    padding:36px 46px 12px;\n    display:flex;align-items:flex-start;justify-content:space-between;gap:20px;\n  }\n  .title{font-size:52px;font-weight:800;letter-spacing:.5px;line-height:1.08}\n  .subtitle{margin-top:10px;color:var(--muted);font-size:22px;font-weight:600}\n  .no-backup-warning{margin-top:12px;color:#ff5c5c;font-size:15px;line-height:1.45;font-weight:700;max-width:620px}\n  .no-backup-warning.hidden{display:none}\n  .gear{\n    width:58px;height:58px;border-radius:17px;flex:0 0 auto;\n    border:1px solid var(--line-strong);background:#151c27;color:#d5deec;\n    display:flex;align-items:center;justify-content:center;cursor:pointer;\n    transition:background .15s, border-color .15s, transform .12s;\n  }\n  .gear:hover{background:#1c2634;border-color:#4a6788}\n  .gear:active{transform:scale(.94)}\n  .gear svg{width:28px;height:28px}\n  .gear.needs-backup{animation:gearPulse 1.05s ease-in-out infinite;border-color:#5aa7ef;color:#9fd2ff}\n  @keyframes gearPulse{\n    0%,100%{box-shadow:0 0 0 0 rgba(64,160,255,.0);background:#151c27}\n    50%{box-shadow:0 0 0 5px rgba(64,160,255,.25);background:#22344c}\n  }\n  .scroll{\n    flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;\n    padding:8px 46px 40px;\n    scrollbar-width:thin;scrollbar-color:#35415200 transparent;\n  }\n  .scroll::-webkit-scrollbar{width:8px}\n  .scroll::-webkit-scrollbar-thumb{background:#354152;border-radius:8px}\n  .scroll::-webkit-scrollbar-track{background:transparent}\n\n  .row{\n    display:flex;align-items:center;justify-content:space-between;gap:24px;\n    min-height:78px;\n  }\n  .row-label{font-size:24px;font-weight:600;color:var(--text);line-height:1.25}\n  .section{\n    margin:26px 0 10px;font-size:23px;font-weight:700;color:var(--muted);\n    display:flex;align-items:center;gap:12px;\n  }\n  .section::after{content:\"\";flex:1;height:1px;background:var(--line)}\n\n  /* switches */\n  .switch{\n    position:relative;width:80px;height:46px;border-radius:23px;border:0;padding:0;\n    background:#2c3545;cursor:pointer;flex:0 0 auto;\n    transition:background .2s, opacity .2s, box-shadow .2s;\n  }\n  .switch::after{\n    content:\"\";position:absolute;top:5px;left:5px;width:36px;height:36px;border-radius:50%;\n    background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.35);\n    transition:left .22s cubic-bezier(.3,1.4,.5,1);\n  }\n  .switch.on{background:var(--blue)}\n  .switch.on::after{left:39px}\n  .switch.armed{box-shadow:0 0 0 4px rgba(31,156,255,.38), 0 0 18px rgba(31,156,255,.45);animation:pulse 1.3s ease-in-out infinite}\n  .switch:disabled{opacity:.38;cursor:not-allowed}\n  .switch:focus-visible,.force-btn:focus-visible,.gear:focus-visible,.open-btn:focus-visible{\n    outline:2px solid #71c0ff;outline-offset:2px;\n  }\n  @keyframes pulse{\n    0%,100%{box-shadow:0 0 0 4px rgba(31,156,255,.38), 0 0 12px rgba(31,156,255,.3)}\n    50%{box-shadow:0 0 0 4px rgba(31,156,255,.5), 0 0 24px rgba(31,156,255,.6)}\n  }\n\n  /* force buttons */\n  .force-row{display:flex;gap:14px;margin-top:6px}\n  .force-btn{\n    flex:1;min-height:68px;border-radius:20px;\n    border:1px solid var(--line-strong);\n    background:#1a2331;color:#e8effa;\n    font-size:23px;font-weight:700;cursor:pointer;\n    transition:background .15s, border-color .15s, box-shadow .15s, opacity .15s, transform .1s;\n  }\n  .force-btn:hover:not(:disabled){background:#233248;border-color:#557399}\n  .force-btn:active:not(:disabled){transform:scale(.97)}\n  .force-btn.active{\n    background:linear-gradient(180deg,#1e86e0,#1667bb);\n    border-color:#6bb8ff;color:#fff;\n    box-shadow:0 0 0 1px rgba(107,184,255,.35) inset, 0 6px 22px rgba(31,156,255,.28);\n  }\n  .force-btn:disabled{opacity:.38;cursor:not-allowed}\n  .force-row-second{margin-top:26px}\n  .force-both{position:relative;overflow:hidden;min-height:74px;font-size:24px}\n  .force-both .segments{\n    position:absolute;inset:0;display:flex;gap:4px;padding:0;z-index:0;pointer-events:none;\n  }\n  .force-both .segments i{\n    flex:1;display:block;background:transparent;\n    transition:background .34s cubic-bezier(.2,1.5,.4,1);\n  }\n  .force-both[data-progress=\"1\"] .segments i:nth-child(1),\n  .force-both[data-progress=\"2\"] .segments i:nth-child(-n+2),\n  .force-both[data-progress=\"3\"] .segments i{\n    background:linear-gradient(180deg,#2aa3ff,#1479d6);\n  }\n  .force-both .segments i:first-child{border-radius:19px 0 0 19px}\n  .force-both .segments i:last-child{border-radius:0 19px 19px 0}\n  .force-both .label{\n    position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:12px;\n  }\n  .force-both .count{\n    font-variant-numeric:tabular-nums;font-size:20px;font-weight:700;\n    padding:2px 10px;border-radius:10px;background:rgba(0,0,0,.28);color:#d8e9ff;\n  }\n  .force-both[data-progress=\"3\"]{border-color:#6bb8ff}\n  .jelly{animation:jelly .34s ease}\n  @keyframes jelly{\n    0%{transform:scale(1)}\n    28%{transform:scale(1.04,.955)}\n    52%{transform:scale(.972,1.028)}\n    76%{transform:scale(1.012,.99)}\n    100%{transform:scale(1)}\n  }\n\n  /* cooldown */\n  .cooldown{margin:24px 0 4px}\n  .cooldown-line{display:flex;justify-content:space-between;align-items:baseline;font-size:20px;color:var(--muted);margin-bottom:10px}\n  .cooldown-line b{color:#cbd7e7;font-weight:600;font-variant-numeric:tabular-nums}\n  .bar{height:10px;border-radius:10px;background:#1d2532;overflow:hidden}\n  .bar-fill{height:100%;width:0%;border-radius:10px;background:linear-gradient(90deg,#1f9cff,#6ac6ff);transition:width .1s linear}\n\n  /* status card (non-interactive) */\n  .status-card{\n    margin-top:26px;padding:22px 24px;border-radius:22px;\n    background:var(--card);border:1px solid #222d3d;\n    cursor:default;user-select:none;pointer-events:none;\n  }\n  .status-kicker{font-size:18px;color:var(--dim);font-weight:600;letter-spacing:.3px}\n  .status-head{display:flex;align-items:center;gap:12px;margin-top:10px;font-size:26px;font-weight:800;line-height:1.2}\n  .dot{width:12px;height:12px;border-radius:50%;flex:0 0 auto;background:var(--green);box-shadow:0 0 12px rgba(57,213,138,.6);transition:background .2s}\n  .dot.off{background:#667386;box-shadow:none}\n  .status-grid{display:grid;grid-template-columns:150px 1fr;gap:12px 18px;margin-top:18px;font-size:20px;color:var(--muted)}\n  .status-grid b{color:#dbe4f1;font-weight:500}\n  .status-grid b.ok{color:var(--green)}\n  .status-grid b.bad{color:#8d99aa}\n\n  /* open button */\n  .open-btn{\n    width:100%;min-height:66px;margin-top:24px;border-radius:18px;\n    border:1px solid #33608f;background:#13263b;color:#d9ecff;\n    font-size:22px;font-weight:700;cursor:pointer;\n    transition:background .15s, border-color .15s, transform .1s;\n  }\n  .open-btn:hover{background:#193350;border-color:#66aef0}\n  .open-btn:active{transform:scale(.985)}\n\n  .note{\n    margin-top:14px;padding-top:16px;border-top:1px solid #1b2431;\n    color:var(--dim);font-size:16px;line-height:1.55;\n  }\n\n  /* tab bar */\n  .tabbar{\n    height:118px;flex:0 0 auto;background:#0b0f15;border-top:1px solid #1c2532;\n    display:flex;align-items:center;justify-content:space-around;padding:0 44px;\n  }\n  .tab{\n    width:92px;height:74px;border-radius:18px;display:flex;align-items:center;justify-content:center;\n    color:#7d899b;transition:background .15s,color .15s;\n  }\n  .tab svg{width:36px;height:36px}\n  .tab.active{background:#1a2433;color:var(--blue);box-shadow:inset 0 0 0 1px #2a3d57}\n  .tab:not(.active){cursor:default}\n\n  /* toast */\n  .toast{\n    position:fixed;left:50%;bottom:42px;transform:translate(-50%,14px);\n    opacity:0;pointer-events:none;z-index:40;\n    background:#162233;border:1px solid #35506f;color:#e9f2ff;\n    padding:14px 22px;border-radius:14px;font-size:18px;max-width:80vw;text-align:center;\n    transition:opacity .2s, transform .2s;\n  }\n  .toast.show{opacity:1;transform:translate(-50%,0)}\n\n  /* modals */\n  .backdrop{\n    position:fixed;inset:0;z-index:30;background:rgba(2,5,9,.66);\n    backdrop-filter:blur(3px);\n    display:none;align-items:center;justify-content:center;padding:24px;\n  }\n  .backdrop.show{display:flex}\n  .closed-overlay{position:fixed;inset:0;z-index:60;background:#090c11;display:none;align-items:center;justify-content:center;padding:24px}\n  .closed-overlay.show{display:flex}\n  .closed-box{width:min(560px,100%);padding:36px;border:1px solid #2c3b50;border-radius:24px;background:#111823;text-align:center;color:#eef4ff}\n  .modal{\n    width:640px;max-width:100%;max-height:calc(100vh - 48px);overflow-y:auto;\n    background:#111823;border:1px solid #34445b;border-radius:24px;\n    padding:28px 30px 26px;box-shadow:0 30px 90px rgba(0,0,0,.6);\n  }\n  .modal::-webkit-scrollbar{width:8px}\n  .modal::-webkit-scrollbar-thumb{background:#354152;border-radius:8px}\n  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}\n  .modal-head h2{margin:0;font-size:28px;font-weight:800}\n  .close{\n    width:44px;height:44px;border-radius:13px;border:1px solid #33425a;background:#182231;\n    color:#dbe6f5;font-size:24px;line-height:1;cursor:pointer;transition:background .15s;\n  }\n  .close:hover{background:#213047}\n  .field{margin:16px 0}\n  .field > label{display:block;font-size:19px;color:var(--muted);margin-bottom:10px;font-weight:600}\n  select,input[type=number]{\n    width:100%;height:54px;border-radius:14px;border:1px solid #3a4a61;\n    background:#0b1119;color:#eef4ff;padding:0 14px;font:inherit;font-size:20px;\n  }\n  select:focus,input[type=number]:focus{outline:2px solid #3d86c9;outline-offset:1px}\n  select:disabled{opacity:.45;cursor:not-allowed}\n  input[type=range]{width:100%;height:34px;accent-color:var(--blue);cursor:pointer}\n  .range-row{display:flex;align-items:center;gap:16px}\n  .range-row input[type=range]{flex:1;min-width:0}\n  .range-row input[type=number]{width:112px;flex:0 0 auto;text-align:center}\n  .note-sm{font-size:15px;color:#75849a;line-height:1.55;margin-top:8px}\n  .primary{\n    width:100%;height:58px;border-radius:16px;border:1px solid #4d94d8;\n    background:linear-gradient(180deg,#2377c9,#195f9f);color:#fff;\n    font-size:21px;font-weight:700;cursor:pointer;\n    transition:filter .15s, opacity .15s;\n  }\n  .primary:hover:not(:disabled){filter:brightness(1.12)}\n  .primary.needs-backup{animation:backupPulse 1.05s ease-in-out infinite}\n  @keyframes backupPulse{\n    0%,100%{box-shadow:0 0 0 0 rgba(64,160,255,0);filter:brightness(1)}\n    50%{box-shadow:0 0 0 5px rgba(64,160,255,.28);filter:brightness(1.12)}\n  }\n  .backup-warning{margin-top:12px;color:#ff5c5c;font-size:15px;line-height:1.45;font-weight:700;text-align:center}\n  .backup-warning.hidden{display:none}\n  .secondary{\n    width:100%;height:50px;border-radius:14px;border:1px solid #34445a;\n    background:#172231;color:#cbd7e8;font-size:18px;cursor:pointer;margin-top:10px;\n    transition:background .15s;\n  }\n  .secondary:hover:not(:disabled){background:#1e2c40}\n  .secondary:disabled{opacity:.4;cursor:not-allowed}\n  .secondary.ready{background:#15508a;border-color:#4b9be8;color:#fff}\n  .danger{background:#4a1720;border-color:#9d3747;color:#ffd6d6}\n  .danger:hover:not(:disabled){background:#641e2c}\n\n  .settings-row{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-top:20px;padding-top:18px;border-top:1px solid #1e2939}\n  .settings-row .row-label{font-size:21px}\n  .protection-status{font-size:15px;color:#75849a;margin-top:10px}\n  .version-note{font-size:12px;color:#5b687b;text-align:right;margin-top:20px;letter-spacing:.2px}\n\n  /* risk modal */\n  .risk-text{\n    color:#ff6b6b;font-size:18px;line-height:1.7;\n    background:var(--red-bg);border:1px solid var(--red-line);\n    border-radius:14px;padding:16px 18px;margin:6px 0 20px;\n  }\n  .risk-actions{display:grid;grid-template-columns:1fr 1fr 44px;gap:12px;align-items:center}\n  .risk-actions button{width:100%;height:58px;margin:0;font-size:21px;font-weight:700;border-radius:16px}\n  .risk-cancel{background:#3a171c;border:1px solid #8a333d;color:#ffb3b3}\n  .risk-cancel:hover{background:#4b1d24;border-color:#b04450}\n  .risk-confirm{background:linear-gradient(180deg,#2377c9,#195f9f);border:1px solid #4d94d8;color:#fff}\n  .risk-confirm:disabled{opacity:.42;cursor:not-allowed;filter:none}\n  .risk-confirm .rc-num{font-variant-numeric:tabular-nums;font-weight:700;margin-left:6px}\n  .risk-countdown{color:#ffb3b3;font-size:17px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}\n\n  @media (max-width:780px){\n    .stage{padding:0}\n    .device{height:100vh;max-height:none;border:0;border-radius:0}\n    .qam{margin:0 12px}\n    .panel{margin-top:14px;border-radius:22px 22px 0 0}\n    .panel-head{padding:22px 20px 6px}\n    .scroll{padding:6px 20px 28px}\n    .title{font-size:38px}\n    .row-label{font-size:20px}\n    .force-btn{font-size:19px;min-height:58px}\n    .force-row-second{margin-top:20px}\n    .tabbar{padding:0 16px;height:96px}\n    .tab{width:64px;height:60px}\n    .tab svg{width:30px;height:30px}\n  }\n";
+ var PANEL_HTML = "\n<div class=\"stage\">\n  <div class=\"device\">\n    <div class=\"qam\">\n      <div class=\"panel\">\n        <div class=\"panel-head\">\n          <div>\n            <div class=\"title\" data-i18n=\"title\">Camera Hand Tracking</div>\n            <div class=\"subtitle\" data-i18n=\"subtitle\">Tracking Control</div>\n            <div class=\"no-backup-warning\" id=\"noBackupWarning\">\n              <div>检测不到备份文件，必须在设置里修改并且备份原配置才能使用。</div>\n              <div>No backup file detected. You must modify and back up the original config in Settings before use.</div>\n            </div>\n          </div>\n          <button class=\"gear\" id=\"gearBtn\" aria-label=\"Settings\" title=\"Settings\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n              <circle cx=\"12\" cy=\"12\" r=\"3.2\"/>\n              <path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z\"/>\n            </svg>\n          </button>\n        </div>\n\n        <div class=\"scroll\" id=\"scrollArea\">\n          <div class=\"row\">\n            <div class=\"row-label\" data-i18n=\"masterLabel\">Camera Hand Tracking</div>\n            <button class=\"switch\" id=\"masterSwitch\" role=\"switch\" aria-checked=\"false\" data-i18n-aria=\"masterLabel\"></button>\n          </div>\n\n          <div class=\"section\" data-i18n=\"forceTitle\">Force Tracking</div>\n          <div class=\"force-row\">\n            <button class=\"force-btn\" data-force=\"left\" data-i18n=\"forceLeft\">Force Left</button>\n            <button class=\"force-btn\" data-force=\"right\" data-i18n=\"forceRight\">Force Right</button>\n          </div>\n          <div class=\"force-row force-row-second\">\n            <button class=\"force-btn force-both\" id=\"forceBothBtn\" data-force=\"both\" data-progress=\"0\">\n              <span class=\"segments\" aria-hidden=\"true\"><i></i><i></i><i></i></span>\n              <span class=\"label\"><span data-i18n=\"forceBoth\">Force Both</span><span class=\"count\" id=\"bothCount\">0/3</span></span>\n            </button>\n          </div>\n\n          <div class=\"cooldown\">\n            <div class=\"cooldown-line\">\n              <span data-i18n=\"cooldownLabel\">Controller input lockout</span>\n              <b id=\"lockLabel\">0.0s</b>\n            </div>\n            <div class=\"bar\"><div class=\"bar-fill\" id=\"lockBar\"></div></div>\n          </div>\n\n          <div class=\"status-card\" id=\"statusCard\">\n            <div class=\"status-kicker\" data-i18n=\"statusKicker\">Current Status</div>\n            <div class=\"status-head\"><span class=\"dot off\" id=\"statusDot\"></span><span id=\"statusText\">Auto (UmeFrame)</span></div>\n            <div class=\"status-grid\">\n              <span data-i18n=\"backend\">Backend</span><b>CDSP HMX</b>\n              <span data-i18n=\"model\">Model</span><b>Meta Quest 3</b>\n              <span data-i18n=\"service\">Service</span><b id=\"serviceState\" class=\"bad\">Stopped</b>\n            </div>\n          </div>\n\n          <button class=\"open-btn\" id=\"openUmeFrameBtn\" data-i18n=\"openUmeFrame\">Open UmeFrame</button>\n\n          <div class=\"section\" data-i18n=\"permTitle\">Permanently Disable</div>\n          <div class=\"row\">\n            <div class=\"row-label\" data-i18n=\"permLeft\">Permanently disable left hand</div>\n            <button class=\"switch\" id=\"permLeft\" role=\"switch\" aria-checked=\"false\" data-i18n-aria=\"permLeft\"></button>\n          </div>\n          <div class=\"row\">\n            <div class=\"row-label\" data-i18n=\"permRight\">Permanently disable right hand</div>\n            <button class=\"switch\" id=\"permRight\" role=\"switch\" aria-checked=\"false\" data-i18n-aria=\"permRight\"></button>\n          </div>\n\n          <div class=\"section\" data-i18n=\"permOnTitle\">Permanently Enable</div>\n          <div class=\"row\">\n            <div class=\"row-label\" data-i18n=\"permOnLeft\">Permanently enable left hand</div>\n            <button class=\"switch\" id=\"permOnLeft\" role=\"switch\" aria-checked=\"false\" data-i18n-aria=\"permOnLeft\"></button>\n          </div>\n          <div class=\"row\">\n            <div class=\"row-label\" data-i18n=\"permOnRight\">Permanently enable right hand</div>\n            <button class=\"switch\" id=\"permOnRight\" role=\"switch\" aria-checked=\"false\" data-i18n-aria=\"permOnRight\"></button>\n          </div>\n          <div class=\"note\" data-i18n=\"permOnNote\">Hand tracking frame rate can be changed in UmeFrame. If both hands are permanently enabled, the next SteamVR / Steam / device restart turns off both permanent-enable switches; if UmeFrame is at 90Hz it is automatically changed to 60Hz. Anti-stuck protection can be disabled in Settings.</div>\n        </div>\n\n        <div class=\"tabbar\" aria-hidden=\"true\">\n          <div class=\"tab\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3a5 5 0 0 0-5 5v3.6L5.4 15h13.2L17 11.6V8a5 5 0 0 0-5-5Z\"/><path d=\"M10 18a2 2 0 0 0 4 0\"/></svg>\n          </div>\n          <div class=\"tab\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3.2\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z\"/></svg>\n          </div>\n          <div class=\"tab\">\n            <svg viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M13 2 4.5 13.6h5.8L9 22l8.7-11.9h-5.9L13 2Z\"/></svg>\n          </div>\n          <div class=\"tab\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"8\" width=\"17\" height=\"8\" rx=\"2\"/><path d=\"M22 11v2\"/></svg>\n          </div>\n          <div class=\"tab\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M9.6 9.2a2.5 2.5 0 1 1 3.6 2.2c-.8.5-1.2 1-1.2 1.8\"/><path d=\"M12 16.8h.01\"/></svg>\n          </div>\n          <div class=\"tab active\">\n            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 13V5a1.5 1.5 0 0 1 3 0v5\"/><path d=\"M11 10V4.5a1.5 1.5 0 0 1 3 0V10\"/><path d=\"M14 10V6a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7h-.6a6 6 0 0 1-5.1-2.8l-2.1-3.4a1.5 1.5 0 0 1 2.5-1.6L8 14\"/></svg>\n          </div>\n        </div>\n      </div>\n    </div>\n  </div>\n</div>\n\n<div class=\"toast\" id=\"toast\" role=\"status\" aria-live=\"polite\"></div>\n\n<div class=\"backdrop\" id=\"settingsBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"settingsTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"settingsTitle\" data-i18n=\"settings\">Settings</h2>\n      <button class=\"close\" id=\"closeSettings\" aria-label=\"Close\">×</button>\n    </div>\n\n    <button class=\"primary\" id=\"applyBtn\" data-i18n=\"applyBackup\">Modify and Back Up Original Config</button>\n    <div class=\"backup-warning\" id=\"backupWarning\">\n      <div>由于本软件会修改 UmeFrame 配置文件，使用前必须备份所有可能被修改的 UmeFrame 文件。</div>\n      <div>Because this software modifies UmeFrame configuration files, you must back up all UmeFrame files that may be changed before using it.</div>\n    </div>\n\n    <div class=\"field\">\n      <label for=\"language\" data-i18n=\"language\">Language</label>\n      <select id=\"language\">\n        <option value=\"zh\">中文（简体）</option>\n        <option value=\"zh-Hant\">繁體中文（台灣）</option>\n        <option value=\"en\">English</option>\n      </select>\n      <button class=\"secondary\" id=\"languageSyncBtn\" style=\"margin-top:12px\" data-i18n=\"languageSync\">语言同步到 UmeFrame</button>\n    </div>\n\n    <div class=\"settings-row\">\n      <div class=\"row-label\" data-i18n=\"updateChannel\">Update channel</div>\n      <select id=\"updateChannel\" style=\"width:170px;height:46px\">\n        <option value=\"stable\" data-i18n=\"channelStable\">Stable</option>\n        <option value=\"beta\" data-i18n=\"channelBeta\">Beta</option>\n      </select>\n    </div>\n    <div class=\"note-sm\" id=\"updateStatus\"></div>\n\n    <div class=\"field\">\n      <label for=\"cooldownInput\" data-i18n=\"cooldownSetting\" style=\"margin-top:22px\">Controller input lockout duration</label>\n      <div class=\"range-row\">\n        <input type=\"range\" id=\"cooldownRange\" min=\"0\" max=\"10\" step=\"1\" value=\"5\" aria-label=\"0-10 seconds\">\n        <input type=\"number\" id=\"cooldownInput\" min=\"0\" max=\"60\" step=\"1\" value=\"5\">\n      </div>\n      <div class=\"note-sm\" data-i18n=\"cooldownNote\">Slider 0–10 s; manual input 0–60 s. Minimum 0 s, maximum 60 s.</div>\n    </div>\n\n    <div class=\"settings-row\">\n      <div class=\"row-label\" data-i18n=\"protectionLabel\">Anti-stuck protection</div>\n      <button class=\"switch\" id=\"protectionSwitch\" role=\"switch\" aria-checked=\"true\" data-i18n-aria=\"protectionLabel\"></button>\n    </div>\n    <div class=\"protection-status\" id=\"protectionStatus\"></div>\n\n    <button class=\"secondary\" id=\"doneBtn\" data-i18n=\"done\">Done</button>\n    <button class=\"secondary\" id=\"restoreBtn\" data-i18n=\"restore\">Restore</button>\n    <button class=\"secondary\" id=\"updateBtn\" data-i18n=\"update\">Update</button>\n    <button class=\"secondary danger\" id=\"uninstallBtn\" data-i18n=\"uninstall\">Uninstall</button>\n    <div class=\"note-sm\" data-i18n=\"uninstallNote\">请使用软件内卸载：它会先用备份恢复所有 UmeFrame 文件并恢复原始状态；直接强制删除插件会留下未恢复的修改，导致再次使用时提示 UmeFrame 已被修改，需要重新安装 UmeFrame。</div>\n    <div class=\"version-note\" id=\"versionNote\">v0.2.0 · by 无色之羽</div>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"riskBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"riskTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"riskTitle\" data-i18n=\"riskTitle\">Disable Anti-Stuck Protection</h2>\n      <button class=\"close\" id=\"riskClose\" aria-label=\"Cancel\">×</button>\n    </div>\n    <div class=\"risk-text\" data-i18n=\"riskWarning\"></div>\n    <div class=\"risk-actions\">\n      <button class=\"risk-cancel\" id=\"riskCancel\" data-i18n=\"cancel\">Cancel</button>\n      <button class=\"risk-confirm\" id=\"riskConfirm\" disabled>\n        <span data-i18n=\"confirm\">Confirm</span><span class=\"rc-num\" id=\"riskCount\">0/3</span>\n      </button>\n      <span class=\"risk-countdown\" id=\"riskCountdown\">3s</span>\n    </div>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"bothOffBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"bothOffTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"bothOffTitle\" data-i18n=\"bothOffTitle\">Camera Hand Tracking Disabled</h2>\n      <button class=\"close\" id=\"bothOffClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"risk-text\" style=\"color:#dfe8f5;background:#141c27;border-color:#2b3b51\" data-i18n=\"bothOffMessage\"></div>\n    <button class=\"primary\" id=\"bothOffOk\" data-i18n=\"ok\">OK</button>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"restoreBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"restoreConfirmTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"restoreConfirmTitle\" data-i18n=\"restoreConfirmTitle\">还原原配置</h2>\n      <button class=\"close\" id=\"restoreClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"note-sm\" style=\"color:#dce6f4;font-size:18px;line-height:1.7\" data-i18n=\"restoreConfirmText\">还原会将所有配置文件和语言恢复为备份时的状态，是否继续？</div>\n    <div class=\"risk-actions\" style=\"margin-top:20px\">\n      <button class=\"secondary\" id=\"restoreCancel\" data-i18n=\"cancel\">取消</button>\n      <button class=\"primary\" id=\"restoreConfirm\" data-i18n=\"restore\">还原</button>\n    </div>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"uninstallBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"uninstallTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"uninstallTitle\" data-i18n=\"uninstallTitle\">卸载 UmeFrame 快捷面板</h2>\n      <button class=\"close\" id=\"uninstallClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"risk-text\" data-i18n=\"uninstallWarning\">警告：卸载会自动使用备份恢复所有 UmeFrame 文件（包括语言），并移除本插件。此操作不可撤销，是否继续？</div>\n    <div class=\"risk-actions\">\n      <button class=\"secondary\" id=\"uninstallCancel\" data-i18n=\"cancel\">取消</button>\n      <button class=\"primary danger\" id=\"uninstallConfirm\" data-i18n=\"uninstall\">卸载</button>\n    </div>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"damagedBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"damagedTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"damagedTitle\" data-i18n=\"damagedTitle\">UmeFrame 已被修改</h2>\n      <button class=\"close\" id=\"damagedClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"risk-text\">\n      <div>检测到 UmeFrame 早已被修改，请重新安装 UmeFrame。</div>\n      <div style=\"margin-top:8px\">UmeFrame has already been modified. Please reinstall UmeFrame.</div>\n    </div>\n    <button class=\"primary\" id=\"damagedOk\" data-i18n=\"ok\">OK</button>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"residualBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"residualTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"residualTitle\">检测到残留备份</h2>\n      <button class=\"close\" id=\"residualClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"risk-text\" style=\"color:#e3edf9;background:#152131;border-color:#35516f\">\n      <div>检测到残留备份文件，且 UmeFrame 存在未恢复的修改。是否使用备份恢复 UmeFrame？取消会关闭软件。</div>\n      <div style=\"margin-top:8px\">A residual backup file was found while UmeFrame still has unrecovered changes. Restore UmeFrame from the backup? Cancel will close the software.</div>\n    </div>\n    <div class=\"risk-actions\" style=\"margin-top:20px\">\n      <button class=\"secondary\" id=\"residualCancel\">取消 / Cancel</button>\n      <button class=\"primary\" id=\"residualConfirm\">还原备份 / Restore Backup</button>\n    </div>\n  </div>\n</div>\n\n<div class=\"backdrop\" id=\"versionBackdrop\">\n  <div class=\"modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"versionTitle\">\n    <div class=\"modal-head\">\n      <h2 id=\"versionTitle\" data-i18n=\"versionTitle\">不兼容的 UmeFrame 版本</h2>\n      <button class=\"close\" id=\"versionClose\" aria-label=\"Close\">×</button>\n    </div>\n    <div class=\"risk-text\">\n      <div>检测到不兼容的 UmeFrame 版本，继续使用可能会导致问题。是否强制启用 UmeFrame Quick Panel？</div>\n      <div style=\"margin-top:8px\">Incompatible UmeFrame version detected. Continuing may cause problems. Force-enable UmeFrame Quick Panel?</div>\n    </div>\n    <label style=\"display:flex;align-items:center;gap:10px;font-size:16px;color:#cbd7e8;margin:12px 0 18px;cursor:pointer\">\n      <input type=\"checkbox\" id=\"ignoreVersionCheck\" style=\"width:18px;height:18px;accent-color:var(--blue)\">\n      <span>永久关闭此弹窗 / Don't show this warning again</span>\n    </label>\n    <div class=\"risk-actions\">\n      <button class=\"secondary\" id=\"versionCancel\" data-i18n=\"cancel\">Cancel</button>\n      <button class=\"primary\" id=\"versionConfirm\" data-i18n=\"confirm\">Confirm</button>\n    </div>\n  </div>\n</div>\n\n<div class=\"closed-overlay\" id=\"closedOverlay\">\n  <div class=\"closed-box\">\n    <div style=\"font-size:26px;font-weight:800\">UmeFrame Quick Panel 已关闭</div>\n    <div style=\"margin-top:10px;color:#9fb0c7\">UmeFrame Quick Panel is closed</div>\n  </div>\n</div>\n\n\n";
+ var BUILT_I18N = {"en": {"docTitle": "Camera Hand Tracking · UmeFrame QAM", "title": "Camera Hand Tracking", "subtitle": "Tracking Control", "masterLabel": "Camera Hand Tracking", "forceTitle": "Force Tracking", "forceLeft": "Force Left", "forceRight": "Force Right", "forceBoth": "Force Both", "cooldownLabel": "Controller input lockout", "statusKicker": "Current Status", "backend": "Backend", "model": "Model", "service": "Service", "openUmeFrame": "Open UmeFrame", "permTitle": "Permanently Disable", "permLeft": "Permanently disable left hand", "permRight": "Permanently disable right hand", "permOnTitle": "Permanently Enable", "permOnLeft": "Permanently enable left hand", "permOnRight": "Permanently enable right hand", "permOnNote": "Hand tracking frame rate can be changed in UmeFrame. If both hands are permanently enabled, the next SteamVR / Steam / device restart turns off both permanent-enable switches; if UmeFrame is at 90Hz it is automatically changed to 60Hz. Anti-stuck protection can be disabled in Settings.", "auto": "Auto (UmeFrame)", "leftForced": "Left hand · Forced on", "rightForced": "Right hand · Forced on", "bothForced": "Both hands · Forced on", "off": "Camera hand tracking · Off", "running": "Running", "stopped": "Stopped", "opening": "Opening UmeFrame…", "enableConfirm": "Press again to enable the other hand", "sideDisabled": "This hand is permanently disabled", "masterOffToast": "Camera hand tracking is off", "settings": "Settings", "language": "Language", "applyBackup": "Modify and Back Up Original Config", "restore": "Restore", "needApplyBackup": "Complete Modify and Back Up Original Config in Settings first", "languageSynced": "Language synced to UmeFrame", "languageSync": "Sync Language to UmeFrame", "restoreConfirmTitle": "Restore Original Config", "restoreConfirmText": "Restore will restore all config files and language to the backup state. Continue?", "restoreDone": "Original config restored", "restoreFailed": "Restore failed: backup snapshot is invalid", "damagedTitle": "UmeFrame Modified", "versionTitle": "Incompatible UmeFrame Version", "update": "Update", "uninstall": "Uninstall", "uninstallTitle": "Uninstall UmeFrame Quick Panel", "updateUpToDate": "Already up to date", "uninstallNote": "Use the in-app uninstall: it restores all UmeFrame files from the backup and returns them to their original state. Force-deleting the plugin leaves those changes behind, causing the next install to report that UmeFrame has been modified and must be reinstalled.", "uninstallWarning": "WARNING: Uninstalling will automatically restore all UmeFrame files (including language) from the backup and remove this plugin. This cannot be undone. Continue?", "uninstallDone": "Uninstalled and restored all UmeFrame files", "applyBackupOverwrite": "Modified and overwrote the existing backup", "applyBackupDone": "Modified and backed up original config", "cooldownSetting": "Controller input lockout duration", "cooldownNote": "Slider 0–10 s; manual input 0–60 s. Minimum 0 s, maximum 60 s.", "protectionLabel": "Anti-stuck protection", "protectionOn": "Anti-stuck protection: enabled", "protectionOff": "Anti-stuck protection: disabled", "protectionDisabledToast": "Anti-stuck protection disabled", "protectionEnabledToast": "Anti-stuck protection re-enabled", "done": "Done", "riskTitle": "Disable Anti-Stuck Protection", "riskWarning": "RISK WARNING: After disabling anti-stuck protection, enabling both permanent-enable switches will no longer turn them off on the next restart, and UmeFrame at 90Hz will no longer be changed to 60Hz automatically. This can cause hand-tracking/controller conflicts and make recovery difficult. Continue?", "cancel": "Cancel", "confirm": "Confirm", "ok": "OK", "bothOffTitle": "Camera Hand Tracking Disabled", "bothOffMessage": "Both hands were permanently disabled, so camera hand tracking was turned off automatically.", "restartNotice": "Anti-stuck protection applied: permanent-enable switches were reset and UmeFrame 90Hz was changed to 60Hz where applicable", "perHandUnavailable": "Per-hand control needs the UmeFrame Quick Panel driver patch (see device/patch). Force Both, master switch and language sync work with the stock driver.", "masterLabel2": "", "notInstalled": "UmeFrame is not installed. Please install UmeFrame before using this panel.", "umeNotInstalledToast": "UmeFrame is not installed", "notInstalledShort": "Not installed", "statusNoInstall": "UmeFrame not installed", "updateChannel": "Update channel", "channelStable": "Stable", "channelBeta": "Beta (pre-releases)", "checkingUpdate": "Checking for updates…", "updateInstalling": "Downloading and installing update…", "updateInstalled": "Update installed · restarting the service", "updateFailed": "Update failed", "updateAvailable": "Update available: v{v}", "upToDate": "You are on the latest version of this channel"}, "zh": {"docTitle": "摄像头手追 · UmeFrame QAM", "title": "摄像头手追", "subtitle": "手追控制", "masterLabel": "摄像头手追", "forceTitle": "强制手追", "forceLeft": "强制左手", "forceRight": "强制右手", "forceBoth": "强制双手", "cooldownLabel": "屏蔽手柄输入", "statusKicker": "当前状态", "backend": "手追后端", "model": "模型", "service": "服务", "openUmeFrame": "打开 UmeFrame", "permTitle": "永久关闭", "permLeft": "永久关闭左手手追", "permRight": "永久关闭右手手追", "permOnTitle": "永久开启", "permOnLeft": "永久开启左手手追", "permOnRight": "永久开启右手手追", "permOnNote": "可以在 UmeFrame 修改手追帧率。左右手永久开启同时启用时，下次重启 SteamVR / Steam / 设备会自动关闭左右永久启用开关；如 UmeFrame 启用 90Hz，重启会自动调整为 60Hz。防卡保护可在设置中关闭。", "auto": "自动切换（UmeFrame）", "leftForced": "左手手追 · 强制开启", "rightForced": "右手手追 · 强制开启", "bothForced": "双手手追 · 强制开启", "off": "摄像头手追 · 已关闭", "running": "运行中", "stopped": "已停止", "opening": "正在打开 UmeFrame…", "enableConfirm": "再按一次启用另一只手手追", "sideDisabled": "该侧手追已永久关闭", "masterOffToast": "摄像头手追已关闭", "settings": "设置", "language": "语言", "applyBackup": "修改并备份原配置", "restore": "还原", "needApplyBackup": "请先在设置中完成“修改并备份原配置”", "languageSynced": "语言已同步到 UmeFrame", "languageSync": "语言同步到 UmeFrame", "restoreConfirmTitle": "还原原配置", "restoreConfirmText": "还原会将所有配置文件和语言恢复为备份时的状态，是否继续？", "restoreDone": "已还原原配置", "restoreFailed": "还原失败：备份快照无效", "damagedTitle": "UmeFrame 已被修改", "versionTitle": "不兼容的 UmeFrame 版本", "update": "更新", "uninstall": "卸载", "uninstallTitle": "卸载 UmeFrame 快捷面板", "updateUpToDate": "当前已是最新版本", "uninstallNote": "请使用软件内卸载：它会先用备份恢复所有 UmeFrame 文件并恢复原始状态；直接强制删除插件会留下未恢复的修改，导致再次使用时提示 UmeFrame 已被修改，需要重新安装 UmeFrame。", "uninstallWarning": "警告：卸载会自动使用备份恢复所有 UmeFrame 文件（包括语言），并移除本插件。此操作不可撤销，是否继续？", "uninstallDone": "已卸载并恢复所有 UmeFrame 文件", "applyBackupOverwrite": "已修改并覆盖原备份文件", "applyBackupDone": "已修改并备份原配置", "cooldownSetting": "屏蔽手柄输入时长", "cooldownNote": "滑动条范围 0–10 秒；输入框可手动输入 0–60 秒。最小 0 秒，最大 60 秒。", "protectionLabel": "防卡保护", "protectionOn": "防卡保护：已开启", "protectionOff": "防卡保护：已关闭", "protectionDisabledToast": "已关闭防卡保护", "protectionEnabledToast": "已重新开启防卡保护", "done": "完成", "riskTitle": "关闭防卡保护", "riskWarning": "风险警告：关闭防卡保护后，左右手永久开启同时启用时，下次重启不会再自动关闭左右永久启用开关；UmeFrame 处于 90Hz 时也不会自动调整为 60Hz。这可能导致手追与手柄输入冲突，且难以恢复。确认要继续吗？", "cancel": "取消", "confirm": "确定", "ok": "知道了", "bothOffTitle": "摄像头手追已关闭", "bothOffMessage": "左右手手追均已永久关闭，摄像头手追已自动关闭。", "restartNotice": "防卡保护已生效：已按需重置永久启用开关，并将 UmeFrame 90Hz 调整为 60Hz", "perHandUnavailable": "单手控制需要安装 UmeFrame Quick Panel 驱动补丁（见 device/patch）；原版驱动下“强制双手”、主开关与语言同步仍可使用。", "notInstalled": "未检测到 UmeFrame，请先安装 UmeFrame 再使用本面板。", "umeNotInstalledToast": "未检测到 UmeFrame，请先安装 UmeFrame", "notInstalledShort": "未安装", "statusNoInstall": "未检测到 UmeFrame", "updateChannel": "更新渠道", "channelStable": "稳定版 (Stable)", "channelBeta": "测试版 (Beta)", "checkingUpdate": "正在检查更新…", "updateInstalling": "正在下载并安装更新…", "updateInstalled": "更新已安装 · 正在重启服务", "updateFailed": "更新失败", "updateAvailable": "有可用更新：v{v}", "upToDate": "当前渠道已是最新版本"}, "zh-Hant": {"docTitle": "攝影機手部追蹤 · UmeFrame QAM", "title": "攝影機手部追蹤", "subtitle": "手部追蹤控制", "masterLabel": "攝影機手部追蹤", "forceTitle": "強制手部追蹤", "forceLeft": "強制左手", "forceRight": "強制右手", "forceBoth": "強制雙手", "cooldownLabel": "控制器輸入封鎖", "statusKicker": "目前狀態", "backend": "後端", "model": "模型", "service": "服務", "openUmeFrame": "開啟 UmeFrame", "permTitle": "永久關閉", "permLeft": "永久關閉左手手部追蹤", "permRight": "永久關閉右手手部追蹤", "permOnTitle": "永久開啟", "permOnLeft": "永久開啟左手手部追蹤", "permOnRight": "永久開啟右手手部追蹤", "permOnNote": "可以在 UmeFrame 修改手部追蹤影格率。左右手永久開啟同時啟用時，下次重新啟動 SteamVR／Steam／裝置會自動關閉左右永久啟用開關；如 UmeFrame 啟用 90Hz，重新啟動會自動調整為 60Hz。防卡保護可在設定中關閉。", "auto": "自動切換（UmeFrame）", "leftForced": "左手手部追蹤 · 強制開啟", "rightForced": "右手手部追蹤 · 強制開啟", "bothForced": "雙手手部追蹤 · 強制開啟", "off": "攝影機手部追蹤 · 已關閉", "running": "執行中", "stopped": "已停止", "opening": "正在開啟 UmeFrame…", "enableConfirm": "再按一次啟用另一隻手手部追蹤", "sideDisabled": "該側手部追蹤已永久關閉", "masterOffToast": "攝影機手部追蹤已關閉", "settings": "設定", "language": "語言", "applyBackup": "修改並備份原始設定", "restore": "還原", "needApplyBackup": "請先在設定中完成「修改並備份原始設定」", "languageSynced": "語言已同步至 UmeFrame", "languageSync": "語言同步至 UmeFrame", "restoreConfirmTitle": "還原原始設定", "restoreConfirmText": "還原會將所有設定檔與語言恢復為備份時的狀態，是否繼續？", "restoreDone": "已還原原始設定", "restoreFailed": "還原失敗：備份快照無效", "damagedTitle": "UmeFrame 已被修改", "versionTitle": "不相容的 UmeFrame 版本", "update": "更新", "uninstall": "解除安裝", "uninstallTitle": "解除安裝 UmeFrame 快捷面板", "updateUpToDate": "目前已是最新版本", "uninstallNote": "請使用軟體內解除安裝：它會先用備份還原所有 UmeFrame 檔案並恢復原始狀態；直接強制刪除外掛程式會留下未還原的修改，導致再次使用時提示 UmeFrame 已被修改，需要重新安裝 UmeFrame。", "uninstallWarning": "警告：解除安裝會自動使用備份還原所有 UmeFrame 檔案（包括語言），並移除此外掛程式。此操作無法復原，是否繼續？", "uninstallDone": "已解除安裝並還原所有 UmeFrame 檔案", "applyBackupOverwrite": "已修改並覆寫原備份檔案", "applyBackupDone": "已修改並備份原始設定", "cooldownSetting": "控制器輸入封鎖時間", "cooldownNote": "滑桿範圍 0–10 秒；輸入框可手動輸入 0–60 秒。最小 0 秒，最大 60 秒。", "protectionLabel": "防卡保護", "protectionOn": "防卡保護：已開啟", "protectionOff": "防卡保護：已關閉", "protectionDisabledToast": "已關閉防卡保護", "protectionEnabledToast": "已重新開啟防卡保護", "done": "完成", "riskTitle": "關閉防卡保護", "riskWarning": "風險警告：關閉防卡保護後，左右手永久開啟同時啟用時，下次重新啟動不會再自動關閉左右永久啟用開關；UmeFrame 處於 90Hz 時也不會自動調整為 60Hz。這可能導致手部追蹤與控制器輸入衝突，且難以恢復。確認要繼續嗎？", "cancel": "取消", "confirm": "確定", "ok": "知道了", "bothOffTitle": "攝影機手部追蹤已關閉", "bothOffMessage": "左右手手部追蹤均已永久關閉，攝影機手部追蹤已自動關閉。", "restartNotice": "防卡保護已生效：已按需重設永久啟用開關，並將 UmeFrame 90Hz 調整為 60Hz", "perHandUnavailable": "單手控制需要安裝 UmeFrame Quick Panel 驅動修補程式（見 device/patch）；原版驅動下「強制雙手」、主開關與語言同步仍可使用。", "notInstalled": "偵測不到 UmeFrame，請先安裝 UmeFrame 再使用本面板。", "umeNotInstalledToast": "偵測不到 UmeFrame，請先安裝 UmeFrame", "notInstalledShort": "未安裝", "statusNoInstall": "偵測不到 UmeFrame", "updateChannel": "更新頻道", "channelStable": "穩定版 (Stable)", "channelBeta": "測試版 (Beta)", "checkingUpdate": "正在檢查更新…", "updateInstalling": "正在下載並安裝更新…", "updateInstalled": "更新已安裝 · 正在重新啟動服務", "updateFailed": "更新失敗", "updateAvailable": "有可用更新：v{v}", "upToDate": "目前頻道已是最新版本"}};
+/* UmeFrame Quick Panel — QAM injected frontend (adapter).
+ * Built into device/fht_qam.js by tools/build.py (PANEL_CSS / PANEL_HTML prepended).
+ *
+ * Real QAM DOM (verified on the Frame, SteamVR GamepadUI overlay
+ * valve.steam.gamepadui.barpopup):
+ *   #QuickAccess-Menu
+ *     [role="tablist"] > [role="tab"] ... last tab is the "?" help tab
+ *     scroll container > wrapper(s) > [id^="quickaccess_content_"] ...
+ * We clone the "?" tab, insert ours right after it (like steam-frame-fan-panel),
+ * and add our own content wrapper with the same wrapper classes as the stock
+ * ones. Our UI lives in a Shadow DOM host inside that wrapper, so its CSS and
+ * ids cannot collide with native QAM nodes or other QAM plugins.
+ *
+ * All persistent state lives in fht_qamd.py; this file renders it and posts
+ * actions to http://127.0.0.1:17872.
+ */
+(function () {
+  'use strict';
+
+  var QP_VERSION = '0.1';
+  var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
+  var POLL_OPEN_MS = 1200;
+  var TAB_ID = 'fht-qam-tab';
+  var PANEL_ID = 'fht-qam-panel';
+  var HOST_ID = 'fht-qam-root';
+
+  if (window.__fhtQam && window.__fhtQam.v === 1) { window.__fhtQam.ensure(); return; }
+
+  var i18n = BUILT_I18N;
+
+  /* ------------------------------------------------------------------ state */
+  var srv = null;
+  var skew = 0;
+  var ui = {
+    armedEnableSide: null, bothPresses: 0,
+    riskClicks: 0, riskRemaining: 3, riskTimer: null,
+    tickTimer: null, pollTimer: null,
+    firstRunPending: false, bootStarted: false
+  };
+
+  /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
+  var shadow = null, host = null, el = null, forceBtns = [];
+  var wrapperEl = null, tabEl = null, tpl = null, active = false;
+
+  function $(id) { return shadow ? shadow.getElementById(id) : null; }
+  function qsa(sel) { return shadow ? Array.prototype.slice.call(shadow.querySelectorAll(sel)) : []; }
+
+  /* ------------------------------------------------------------------ helpers */
+  function viewLang() { var l = srv ? srv.lang : 'en'; return i18n[l] ? l : 'en'; }
+  function t(key) { return (i18n[viewLang()] && i18n[viewLang()][key]) || (i18n.en[key] || key); }
+  function now() { return Date.now() + skew; }
+  function toast(msg) {
+    if (!el) return;
+    el.toast.textContent = msg;
+    el.toast.classList.add('show');
+    clearTimeout(el.toast._tid);
+    el.toast._tid = setTimeout(function () { el.toast.classList.remove('show'); }, 2200);
+  }
+  function jelly(node) {
+    node.classList.remove('jelly');
+    void node.offsetWidth;
+    node.classList.add('jelly');
+  }
+  function remaining() {
+    if (!srv || !srv.force || !srv.master) return 0;
+    return Math.max(0, srv.force.endsAt - now());
+  }
+  function canModify() { return !!(srv && srv.modifiedApplied && srv.backupExists); }
+  function rendered(node) {
+    if (!node) return false;
+    var r = node.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function classList(node) {
+    return String((node && node.className) || '').split(/\s+/).filter(Boolean);
+  }
+
+  /* ------------------------------------------------------------------ API */
+  function request(method, path, body, cb) {
+    var opts = { method: method, headers: { 'Content-Type': 'application/json' }, cache: 'no-store' };
+    if (body) opts.body = JSON.stringify(body);
+    fetch(API + path, opts).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && typeof data.now === 'number') skew = data.now - Date.now();
+      if (data && data.state) srv = data.state;
+      if (cb) cb(null, data);
+      render();
+    }).catch(function (err) {
+      if (cb) cb(err);
+    });
+  }
+  function refresh(cb) { request('GET', '/api/state', null, cb); }
+  function act(action, payload, cb) {
+    var body = { action: action };
+    if (payload) for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
+    request('POST', '/api/action', body, function (err, data) {
+      if (err || (data && data.ok === false)) {
+        if (data && data.error) toast(String(data.error));
+      }
+      if (cb) cb(err, data);
+    });
+  }
+
+  /* ------------------------------------------------------------------ render */
+  function render() {
+    if (!srv || !el) return;
+    qsa('[data-i18n]').forEach(function (n) { n.textContent = t(n.getAttribute('data-i18n')); });
+    qsa('[data-i18n-aria]').forEach(function (n) { n.setAttribute('aria-label', t(n.getAttribute('data-i18n-aria'))); });
+    el.gearBtn.title = t('settings');
+
+    var can = canModify();
+    var installed = srv.umeInstalled !== false;
+    /* "UmeFrame is not installed" banner (created once, shown above the title block) */
+    var noUme = shadow.getElementById('noUmeWarning');
+    if (!noUme) {
+      noUme = document.createElement('div');
+      noUme.id = 'noUmeWarning';
+      noUme.className = 'no-backup-warning';
+      noUme.style.display = 'none';
+      if (el.noBackupWarning.parentNode) el.noBackupWarning.parentNode.insertBefore(noUme, el.noBackupWarning);
+    }
+    noUme.style.display = installed ? 'none' : '';
+    noUme.textContent = installed ? '' : t('notInstalled');
+    el.applyBtn.disabled = !installed;
+    el.applyBtn.classList.toggle('needs-backup', !srv.modifiedApplied);
+    el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed);
+    el.masterSwitch.disabled = !can;
+    el.masterSwitch.classList.toggle('on', !!srv.master);
+    el.masterSwitch.setAttribute('aria-checked', String(!!srv.master));
+
+    var perHand = !!srv.perHand;
+    el.permLeft.disabled = !can || !perHand;
+    el.permRight.disabled = !can || !perHand;
+    el.permLeft.classList.toggle('on', !!srv.permanentOffLeft);
+    el.permRight.classList.toggle('on', !!srv.permanentOffRight);
+    el.permLeft.setAttribute('aria-checked', String(!!srv.permanentOffLeft));
+    el.permRight.setAttribute('aria-checked', String(!!srv.permanentOffRight));
+
+    el.permOnLeft.classList.toggle('on', !!srv.permanentEnableLeft);
+    el.permOnRight.classList.toggle('on', !!srv.permanentEnableRight);
+    el.permOnLeft.classList.toggle('armed', ui.armedEnableSide === 'left');
+    el.permOnRight.classList.toggle('armed', ui.armedEnableSide === 'right');
+    el.permOnLeft.disabled = !can || !perHand || !srv.master;
+    el.permOnRight.disabled = !can || !perHand || !srv.master;
+    el.permOnLeft.setAttribute('aria-checked', String(!!srv.permanentEnableLeft));
+    el.permOnRight.setAttribute('aria-checked', String(!!srv.permanentEnableRight));
+
+    var rem = remaining();
+    var shielding = rem > 0;
+    forceBtns.forEach(function (btn) {
+      var side = btn.getAttribute('data-force');
+      var act = shielding && srv.force && srv.force.mode === side;
+      btn.classList.toggle('active', act);
+      var blocked = !can || !srv.master || shielding ||
+        (side === 'left' && (srv.permanentOffLeft || !perHand)) ||
+        (side === 'right' && (srv.permanentOffRight || !perHand)) ||
+        (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight));
+      btn.disabled = blocked;
+      btn.setAttribute('aria-pressed', String(act));
+    });
+
+    var total = Math.max(1, srv.force ? srv.force.totalMs : (srv.cooldownMs || 5000));
+    el.lockBar.style.width = (shielding ? Math.min(100, rem / total * 100) : 0) + '%';
+    el.lockLabel.textContent = (rem / 1000).toFixed(1) + 's';
+
+    var bothActive = shielding && srv.force && srv.force.mode === 'both';
+    var presses = bothActive ? 3 : ui.bothPresses;
+    el.forceBothBtn.setAttribute('data-progress', String(presses));
+    el.bothCount.textContent = presses + '/3';
+
+    var status;
+    if (!installed) status = t('statusNoInstall');
+    else if (!srv.master) status = t('off');
+    else if (shielding && srv.force.mode === 'left') status = t('leftForced');
+    else if (shielding && srv.force.mode === 'right') status = t('rightForced');
+    else if (shielding && srv.force.mode === 'both') status = t('bothForced');
+    else status = t('auto');
+    el.statusText.textContent = status;
+    el.serviceState.textContent = !installed ? t('notInstalledShort') : (srv.service === 'running' ? t('running') : t('stopped'));
+    el.serviceState.className = (installed && srv.service === 'running') ? 'ok' : 'bad';
+    el.statusDot.classList.toggle('off', !srv.master || !installed);
+
+    /* settings */
+    el.language.value = srv.lang || 'en';
+    el.language.disabled = false;
+    el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang;
+    el.languageSyncBtn.classList.toggle('ready', can && srv.lang !== srv.umeLang && !srv.syncingLang);
+    el.applyBtn.style.display = srv.modifiedApplied ? 'none' : '';
+    el.backupWarning.classList.toggle('hidden', !!srv.modifiedApplied);
+    el.restoreBtn.disabled = !can;
+    el.updateBtn.disabled = !can;
+    el.uninstallBtn.disabled = !srv.backupExists;
+    el.cooldownRange.disabled = !can;
+    el.cooldownInput.disabled = !can;
+    el.protectionSwitch.disabled = !can;
+    var secs = Math.round((srv.cooldownMs || 0) / 1000);
+    el.cooldownRange.value = String(Math.min(10, secs));
+    if (shadow.activeElement !== el.cooldownInput) el.cooldownInput.value = String(secs);
+    el.protectionSwitch.classList.toggle('on', !srv.protectionDisabled);
+    el.protectionSwitch.setAttribute('aria-checked', String(!srv.protectionDisabled));
+    el.protectionStatus.textContent = srv.protectionDisabled ? t('protectionOff') : t('protectionOn');
+    el.updateChannel.value = srv.updateChannel || 'stable';
+    el.updateChannel.disabled = !installed;
+    var uinfo = srv.updateInfo;
+    el.updateStatus.textContent = (uinfo && typeof uinfo === 'object')
+      ? (uinfo.available ? t('updateAvailable').replace('{v}', uinfo.latestVersion || '?') : t('upToDate'))
+      : '';
+    if (el.versionNote) el.versionNote.textContent = 'v' + (srv.version || '0.2.0') + ' · by 无色之羽';
+
+    /* per-hand capability note */
+    var note = shadow.getElementById('perHandNote');
+    if (!perHand) {
+      if (!note) {
+        note = document.createElement('div');
+        note.id = 'perHandNote';
+        note.className = 'perhand-note';
+        var scroll = shadow.getElementById('scrollArea');
+        if (scroll) scroll.appendChild(note);
+      }
+      note.textContent = t('perHandUnavailable');
+    } else if (note && note.parentNode) {
+      note.parentNode.removeChild(note);
+    }
+
+    if (shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
+    else if (!shielding && ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; }
+  }
+
+  function onTick() {
+    if (remaining() > 0) { render(); return; }
+    clearInterval(ui.tickTimer); ui.tickTimer = null;
+    ui.bothPresses = 0;
+    refresh();
+  }
+
+  function requireApplied() {
+    if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return false; }
+    if (canModify()) return true;
+    toast(t('needApplyBackup'));
+    return false;
+  }
+  function resetArmed() { ui.armedEnableSide = null; }
+  function forceBlockedReason(side) {
+    if (!requireApplied()) return true;
+    if (!srv.master) { toast(t('masterOffToast')); return true; }
+    if (side === 'left' && srv.permanentOffLeft) { toast(t('sideDisabled')); return true; }
+    if (side === 'right' && srv.permanentOffRight) { toast(t('sideDisabled')); return true; }
+    if (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight)) { toast(t('sideDisabled')); return true; }
+    if (side !== 'both' && !srv.perHand) { toast(t('perHandUnavailable')); return true; }
+    if (remaining() > 0) return true;
+    return false;
+  }
+  function doForce(side) {
+    if (forceBlockedReason(side)) return;
+    resetArmed(); ui.bothPresses = 0;
+    act('force', { side: side });
+  }
+
+  /* ------------------------------------------------------------------ panel DOM (once) */
+  function initPanelDom() {
+    if (shadow) return;
+    host = document.createElement('div');
+    host.id = HOST_ID;
+    host.style.cssText = 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;width:100%;height:100%;';
+    shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+    var OVERRIDE_CSS =
+      ':host{all:initial;color-scheme:dark;font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}' +
+      '.stage{height:100%;padding:0;display:block}' +
+      '.device{width:100%;height:100%;border-radius:0;border:0;box-shadow:none;background:#0a0d12}' +
+      '.qam{margin:0}' +
+      '.panel{margin-top:0;height:100%;border-radius:0;border:0}' +
+      '.panel-head{padding:22px 26px 8px}' +
+      '.title{font-size:34px}' +
+      '.subtitle{font-size:18px;margin-top:6px}' +
+      '.scroll{padding:8px 26px 30px}' +
+      '.row-label{font-size:20px}' +
+      '.section{font-size:20px;margin:20px 0 8px}' +
+      '.force-btn{font-size:20px;min-height:56px}' +
+      '.force-row-second{margin-top:18px}' +
+      '.note{font-size:14px}' +
+      '.no-backup-warning{font-size:14px}' +
+      '.perhand-note{margin:8px 0 0;color:#ffb35c;font-size:14px;line-height:1.5}' +
+      '.toast{position:absolute;bottom:24px}';
+    shadow.innerHTML = '<style>' + PANEL_CSS + OVERRIDE_CSS + '</style>' + PANEL_HTML;
+    var mockTabbar = shadow.querySelector('.tabbar');
+    if (mockTabbar) mockTabbar.remove();
+
+    el = {
+      masterSwitch: $('masterSwitch'), forceBothBtn: $('forceBothBtn'), bothCount: $('bothCount'),
+      lockLabel: $('lockLabel'), lockBar: $('lockBar'), statusDot: $('statusDot'), statusText: $('statusText'),
+      serviceState: $('serviceState'), permLeft: $('permLeft'), permRight: $('permRight'),
+      permOnLeft: $('permOnLeft'), permOnRight: $('permOnRight'), gearBtn: $('gearBtn'),
+      openUmeFrameBtn: $('openUmeFrameBtn'), toast: $('toast'),
+      settingsBackdrop: $('settingsBackdrop'), closeSettings: $('closeSettings'),
+      language: $('language'), languageSyncBtn: $('languageSyncBtn'), applyBtn: $('applyBtn'),
+      backupWarning: $('backupWarning'), restoreBtn: $('restoreBtn'),
+      cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'),
+      protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'), doneBtn: $('doneBtn'),
+      riskBackdrop: $('riskBackdrop'), riskClose: $('riskClose'), riskCancel: $('riskCancel'),
+      riskConfirm: $('riskConfirm'), riskCount: $('riskCount'), riskCountdown: $('riskCountdown'),
+      bothOffBackdrop: $('bothOffBackdrop'), bothOffClose: $('bothOffClose'), bothOffOk: $('bothOffOk'),
+      noBackupWarning: $('noBackupWarning'),
+      restoreBackdrop: $('restoreBackdrop'), restoreClose: $('restoreClose'), restoreCancel: $('restoreCancel'), restoreConfirm: $('restoreConfirm'),
+      updateBtn: $('updateBtn'), uninstallBtn: $('uninstallBtn'), uninstallBackdrop: $('uninstallBackdrop'), uninstallClose: $('uninstallClose'), uninstallCancel: $('uninstallCancel'), uninstallConfirm: $('uninstallConfirm'),
+      damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
+      residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
+      versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
+      updateChannel: $('updateChannel'), updateStatus: $('updateStatus'), versionNote: $('versionNote')
+    };
+    forceBtns = qsa('.force-btn');
+    bindEvents();
+    boot();
+  }
+
+  /* ------------------------------------------------------------------ events (bound once) */
+  function bindEvents() {
+    el.masterSwitch.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      resetArmed(); ui.bothPresses = 0;
+      act('set_master', { on: !srv.master });
+    });
+    forceBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var side = btn.getAttribute('data-force');
+        if (side === 'both') {
+          if (forceBlockedReason('both')) return;
+          resetArmed();
+          ui.bothPresses = Math.min(3, ui.bothPresses + 1);
+          jelly(el.forceBothBtn);
+          if (ui.bothPresses >= 3) doForce('both'); else render();
+        } else {
+          doForce(side);
+        }
+      });
+    });
+    el.openUmeFrameBtn.addEventListener('click', function () {
+      toast(t('opening'));
+      act('open_umeframe');
+    });
+
+    function togglePermanentOff(side) {
+      if (!requireApplied()) return;
+      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      resetArmed(); ui.bothPresses = 0;
+      act('set_perm_off', { side: side, on: side === 'left' ? !srv.permanentOffLeft : !srv.permanentOffRight });
+    }
+    el.permLeft.addEventListener('click', function () { togglePermanentOff('left'); });
+    el.permRight.addEventListener('click', function () { togglePermanentOff('right'); });
+
+    function togglePermanentEnable(side) {
+      if (!requireApplied()) return;
+      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      if (!srv.master) return;
+      ui.bothPresses = 0;
+      var isOn = side === 'left' ? srv.permanentEnableLeft : srv.permanentEnableRight;
+      var otherOn = side === 'left' ? srv.permanentEnableRight : srv.permanentEnableLeft;
+      if (isOn) { resetArmed(); act('set_perm_on', { side: side, on: false }); return; }
+      if (otherOn && ui.armedEnableSide !== side) {
+        ui.armedEnableSide = side; render(); toast(t('enableConfirm')); return;
+      }
+      resetArmed();
+      act('set_perm_on', { side: side, on: true });
+    }
+    el.permOnLeft.addEventListener('click', function () { togglePermanentEnable('left'); });
+    el.permOnRight.addEventListener('click', function () { togglePermanentEnable('right'); });
+
+    el.gearBtn.addEventListener('click', function () { el.settingsBackdrop.classList.add('show'); refresh(); });
+    el.closeSettings.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
+    el.doneBtn.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
+    el.settingsBackdrop.addEventListener('click', function (e) { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove('show'); });
+
+    el.language.addEventListener('change', function (e) {
+      var next = e.target.value;
+      if (next !== 'zh' && next !== 'en' && next !== 'zh-Hant') return;
+      resetArmed();
+      act('set_lang', { lang: next });
+    });
+    el.languageSyncBtn.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      if (srv.lang === srv.umeLang) return;
+      resetArmed();
+      act('lang_sync');
+    });
+
+    el.applyBtn.addEventListener('click', function () {
+      if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return; }
+      if (!srv || srv.modifiedApplied) return;
+      act('backup_apply', null, function (err, data) {
+        if (data && data.ok) toast(data.hadBackup ? t('applyBackupOverwrite') : t('applyBackupDone'));
+      });
+    });
+
+    el.restoreBtn.addEventListener('click', function () {
+      if (!srv || !srv.modifiedApplied) return;
+      el.restoreBackdrop.classList.add('show');
+    });
+    el.restoreClose.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
+    el.restoreCancel.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
+    el.restoreBackdrop.addEventListener('click', function (e) { if (e.target === el.restoreBackdrop) el.restoreBackdrop.classList.remove('show'); });
+    el.restoreConfirm.addEventListener('click', function () {
+      el.restoreBackdrop.classList.remove('show');
+      act('restore', null, function (err, data) {
+        if (!err && data && data.ok) toast(t('restoreDone'));
+        else if (!err) toast(t('restoreFailed'));
+      });
+    });
+
+    el.updateChannel.addEventListener('change', function (e) {
+      var ch = e.target.value;
+      if (ch !== 'stable' && ch !== 'beta') return;
+      act('set_update_channel', { channel: ch }, function () { refresh(); });
+    });
+    el.updateBtn.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      toast(t('checkingUpdate'));
+      act('check_update', null, function (err, data) {
+        if (err || !data || data.ok === false) {
+          toast(t('updateFailed') + (data && data.error ? ': ' + data.error : ''));
+          return;
+        }
+        var info = data.updateInfo || (srv && srv.updateInfo);
+        render();
+        if (info && info.available) {
+          toast(t('updateInstalling'));
+          act('update_install', null, function (err2, data2) {
+            if (err2 || !data2 || data2.ok === false) {
+              toast(t('updateFailed') + (data2 && data2.error ? ': ' + data2.error : ''));
+              return;
+            }
+            toast(t('updateInstalled'));
+          });
+        } else {
+          toast(t('updateUpToDate'));
+        }
+      });
+    });
+    el.uninstallBtn.addEventListener('click', function () {
+      if (!srv || !srv.backupExists) return;
+      el.uninstallBackdrop.classList.add('show');
+    });
+    function closeUninstall() { el.uninstallBackdrop.classList.remove('show'); }
+    el.uninstallClose.addEventListener('click', closeUninstall);
+    el.uninstallCancel.addEventListener('click', closeUninstall);
+    el.uninstallBackdrop.addEventListener('click', function (e) { if (e.target === el.uninstallBackdrop) closeUninstall(); });
+    el.uninstallConfirm.addEventListener('click', function () {
+      closeUninstall();
+      act('uninstall', null, function (err, data) {
+        if (!err && data && data.ok) {
+          el.settingsBackdrop.classList.remove('show');
+          toast(t('uninstallDone'));
+          el.closedOverlay.classList.add('show');
+        }
+      });
+    });
+
+    el.cooldownRange.addEventListener('input', function (e) {
+      var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+      el.cooldownInput.value = String(v);
+    });
+    el.cooldownRange.addEventListener('change', function (e) {
+      var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+      act('set_cooldown', { sec: v });
+    });
+    el.cooldownInput.addEventListener('change', function (e) {
+      var v = Number(e.target.value);
+      if (!Number.isFinite(v)) v = 5;
+      v = Math.max(0, Math.min(60, Math.round(v)));
+      e.target.value = String(v);
+      act('set_cooldown', { sec: v });
+    });
+
+    function updateRiskUi() {
+      el.riskCount.textContent = ui.riskClicks + '/3';
+      el.riskCountdown.textContent = ui.riskRemaining + 's';
+      el.riskConfirm.disabled = ui.riskRemaining > 0;
+    }
+    function closeRisk() {
+      if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+      el.riskBackdrop.classList.remove('show');
+    }
+    function openRisk() {
+      ui.riskClicks = 0; ui.riskRemaining = 3; updateRiskUi();
+      el.riskBackdrop.classList.add('show');
+      if (ui.riskTimer) clearInterval(ui.riskTimer);
+      ui.riskTimer = setInterval(function () {
+        ui.riskRemaining = Math.max(0, ui.riskRemaining - 1);
+        updateRiskUi();
+        if (ui.riskRemaining <= 0) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+      }, 1000);
+    }
+    el.protectionSwitch.addEventListener('click', function () {
+      if (!srv || !canModify()) return;
+      if (srv.protectionDisabled) {
+        act('set_protection', { disabled: false }, function () { toast(t('protectionEnabledToast')); });
+      } else {
+        openRisk();
+      }
+    });
+    el.riskClose.addEventListener('click', closeRisk);
+    el.riskCancel.addEventListener('click', closeRisk);
+    el.riskBackdrop.addEventListener('click', function (e) { if (e.target === el.riskBackdrop) closeRisk(); });
+    el.riskConfirm.addEventListener('click', function () {
+      if (ui.riskRemaining > 0) return;
+      jelly(el.riskConfirm);
+      ui.riskClicks += 1; updateRiskUi();
+      if (ui.riskClicks >= 3) {
+        closeRisk();
+        act('set_protection', { disabled: true }, function () { toast(t('protectionDisabledToast')); });
+      }
+    });
+
+    function closeBothOff() { el.bothOffBackdrop.classList.remove('show'); }
+    el.bothOffClose.addEventListener('click', closeBothOff);
+    el.bothOffOk.addEventListener('click', closeBothOff);
+    el.bothOffBackdrop.addEventListener('click', function (e) { if (e.target === el.bothOffBackdrop) closeBothOff(); });
+
+    function closeResidual() { el.residualBackdrop.classList.remove('show'); }
+    function cancelResidual() { closeResidual(); el.closedOverlay.classList.add('show'); }
+    el.residualClose.addEventListener('click', cancelResidual);
+    el.residualCancel.addEventListener('click', cancelResidual);
+    el.residualBackdrop.addEventListener('click', function (e) { if (e.target === el.residualBackdrop) cancelResidual(); });
+    el.residualConfirm.addEventListener('click', function () {
+      closeResidual();
+      act('restore_residual', null, function (err, data) {
+        if (!err && data && data.ok) {
+          toast(t('restoreDone'));
+          el.settingsBackdrop.classList.add('show');
+        } else {
+          el.damagedBackdrop.classList.add('show');
+        }
+      });
+    });
+
+    function closeDamaged() { el.damagedBackdrop.classList.remove('show'); }
+    el.damagedClose.addEventListener('click', closeDamaged);
+    el.damagedOk.addEventListener('click', closeDamaged);
+    el.damagedBackdrop.addEventListener('click', function (e) { if (e.target === el.damagedBackdrop) closeDamaged(); });
+    function closeVersion() { el.versionBackdrop.classList.remove('show'); }
+    el.versionClose.addEventListener('click', function () { closeVersion(); if (ui.firstRunPending) { ui.firstRunPending = false; el.settingsBackdrop.classList.add('show'); } });
+    el.versionCancel.addEventListener('click', function () { closeVersion(); el.closedOverlay.classList.add('show'); });
+    el.versionConfirm.addEventListener('click', function () {
+      var ignore = !!el.ignoreVersionCheck.checked;
+      closeVersion();
+      act('set_ignore_version_warning', { value: ignore });
+      ui.firstRunPending = false;
+      if (!ignore) act('ack_version_boot');
+      if (!ignore && srv && !srv.backupExists) el.settingsBackdrop.classList.add('show');
+    });
+    el.ignoreVersionCheck.addEventListener('change', function (e) {
+      act('set_ignore_version_warning', { value: !!e.target.checked });
+    });
+  }
+
+  /* ------------------------------------------------------------------ boot */
+  function boot() {
+    if (ui.bootStarted) return;
+    ui.bootStarted = true;
+    refresh(function (err) {
+      if (err || !srv) { ui.bootStarted = false; setTimeout(boot, 2000); return; }
+      if (srv.restartNotice) toast(t('restartNotice'));
+      if (srv.popupBothOff) el.bothOffBackdrop.classList.add('show');
+      act('ack_popups');
+      var versionOk = srv.compatible !== false;
+      if (srv.residual) { el.residualBackdrop.classList.add('show'); }
+      else if (srv.damaged) { el.damagedBackdrop.classList.add('show'); }
+      else if (!versionOk && !srv.ignoreVersionWarning) {
+        el.ignoreVersionCheck.checked = false;
+        el.versionBackdrop.classList.add('show');
+        ui.firstRunPending = true;
+      } else if (!srv.hasOpened && !srv.backupExists && srv.umeInstalled !== false) {
+        el.settingsBackdrop.classList.add('show');
+      }
+      if (!srv.hasOpened) act('opened');
+      if (ui.pollTimer) clearInterval(ui.pollTimer);
+      ui.pollTimer = setInterval(function () { if (active) refresh(); }, POLL_OPEN_MS);
+      render();
+    });
+  }
+
+  /* ------------------------------------------------------------------ QAM discovery (real DOM) */
+  function qamParts() {
+    var root = document.getElementById('QuickAccess-Menu');
+    if (!root) return null;
+    var tablist = root.querySelector('[role="tablist"]');
+    if (!tablist) return null;
+    var bodies = Array.prototype.slice.call(root.querySelectorAll('[id^="quickaccess_content_"]'));
+    if (!bodies.length) return null;
+    var wrappers = [];
+    bodies.forEach(function (b) { if (b.parentElement && wrappers.indexOf(b.parentElement) < 0) wrappers.push(b.parentElement); });
+    var scroll = wrappers[0] && wrappers[0].parentElement;
+    if (!scroll) return null;
+    return { root: root, tablist: tablist, bodies: bodies, wrappers: wrappers, scroll: scroll };
+  }
+
+  function grabTpl(p) {
+    if (!p.wrappers.length) return null;
+    var shown = null, hidden = null;
+    p.wrappers.forEach(function (w) {
+      if (rendered(w)) { if (!shown) shown = w; }
+      else if (!hidden) hidden = w;
+    });
+    var base = shown || p.wrappers[0];
+    var baseCls = classList(base);
+    var activeExtra = '';
+    if (shown && hidden) {
+      var hSet = classList(hidden);
+      activeExtra = baseCls.filter(function (c) { return hSet.indexOf(c) < 0; }).join(' ');
+    }
+    var aSet = activeExtra ? activeExtra.split(' ') : [];
+    var wrapperCls = baseCls.filter(function (c) { return aSet.indexOf(c) < 0; }).join(' ');
+    var tabExtra = '';
+    var sel = p.tablist.querySelector('[role="tab"][aria-selected="true"]');
+    if (sel) {
+      var selSet = classList(sel);
+      var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]'));
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i] === sel) continue;
+        var tSet = classList(tabs[i]);
+        var diff = selSet.filter(function (c) { return tSet.indexOf(c) < 0; });
+        if (diff.length) { tabExtra = diff.join(' '); break; }
+      }
+    }
+    return { wrapperCls: wrapperCls, activeExtra: activeExtra, tabExtra: tabExtra };
+  }
+
+  function stockTabSelected(p) {
+    var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]'));
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].id === TAB_ID) continue;
+      if (tabs[i].getAttribute('aria-selected') === 'true') return true;
+    }
+    return false;
+  }
+
+  function buildTab(p) {
+    var existing = document.getElementById(TAB_ID);
+    if (existing && existing.isConnected) { tabEl = existing; return; }
+    var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).filter(function (t) { return t.id !== TAB_ID; });
+    if (!tabs.length) return;
+    var anchor = tabs[tabs.length - 1]; /* the "?" help tab */
+    var tab = anchor.cloneNode(true);
+    tab.id = TAB_ID;
+    tab.setAttribute('data-fht-qam', 'tab');
+    tab.removeAttribute('aria-labelledby');
+    tab.setAttribute('aria-label', 'UmeFrame Quick Panel');
+    tab.setAttribute('aria-controls', PANEL_ID);
+    tab.setAttribute('aria-selected', 'false');
+    tab.title = 'UmeFrame Quick Panel';
+    var svg = tab.querySelector('svg');
+    var ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">' +
+      '<path d="M12 20V8a2 2 0 0 1 4 0v7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M16 14V7a2 2 0 0 1 4 0v7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M20 14V9a2 2 0 0 1 4 0v9a8 8 0 0 1-8 8h-.6a7 7 0 0 1-6-3.2l-2.6-4.1a2 2 0 0 1 3.3-2.2L12 20" ' +
+      'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    if (svg) svg.outerHTML = ICON;
+    else tab.insertAdjacentHTML('afterbegin', ICON);
+    tab.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      activate(true);
+    }, true);
+    tab.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault(); e.stopPropagation();
+        activate(true);
+      }
+    }, true);
+    anchor.parentNode.insertBefore(tab, anchor.nextSibling);
+    tabEl = tab;
+  }
+
+  function buildPanel(p) {
+    var existing = document.getElementById(PANEL_ID);
+    if (existing && existing.isConnected) { wrapperEl = existing; if (shadow && host.parentNode !== wrapperEl) wrapperEl.appendChild(host); return; }
+    initPanelDom();
+    var w = document.createElement('div');
+    w.id = PANEL_ID;
+    w.setAttribute('data-fht-qam', 'panel');
+    w.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
+    w.style.cssText = 'display:none;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;';
+    w.appendChild(host);
+    p.scroll.appendChild(w);
+    wrapperEl = w;
+  }
+
+  function showMine(p) {
+    if (!wrapperEl || !shadow) initPanelDom();
+    p.wrappers.forEach(function (w) {
+      if (w === wrapperEl) return;
+      if (w.style.display !== 'none') w.style.display = 'none';
+    });
+    if (wrapperEl) {
+      wrapperEl.style.display = 'flex';
+      var cls = classList(wrapperEl).filter(function (c) { return c !== 'fht-qam-panel-wrap'; });
+      if (tpl && tpl.activeExtra) tpl.activeExtra.split(' ').forEach(function (c) { if (c && cls.indexOf(c) < 0) cls.push(c); });
+      wrapperEl.className = cls.join(' ');
+    }
+    if (tabEl) {
+      tabEl.setAttribute('aria-selected', 'true');
+      var tcls = classList(tabEl);
+      if (tpl && tpl.tabExtra) tpl.tabExtra.split(' ').forEach(function (c) { if (c && tcls.indexOf(c) < 0) tcls.push(c); });
+      tabEl.className = tcls.join(' ');
+    }
+    /* unselect the stock tabs visually */
+    Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).forEach(function (tb) {
+      if (tb === tabEl) return;
+      tb.setAttribute('aria-selected', 'false');
+      if (tpl && tpl.tabExtra) {
+        tb.className = classList(tb).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+      }
+    });
+  }
+
+  function hideMine(p) {
+    active = false;
+    if (p) {
+      p.wrappers.forEach(function (w) {
+        if (w !== wrapperEl && w.style.display === 'none') w.style.display = '';
+      });
+    }
+    if (wrapperEl) {
+      wrapperEl.style.display = 'none';
+      wrapperEl.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
+    }
+    if (tabEl) {
+      tabEl.setAttribute('aria-selected', 'false');
+      if (tpl && tpl.tabExtra) {
+        tabEl.className = classList(tabEl).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+      }
+    }
+  }
+
+  function activate(on) {
+    var p = qamParts();
+    if (!p) return;
+    if (!tpl) tpl = grabTpl(p);
+    if (!document.getElementById(TAB_ID)) buildTab(p);
+    if (!document.getElementById(PANEL_ID)) buildPanel(p);
+    active = !!on;
+    if (on) {
+      showMine(p);
+      refresh();
+    } else {
+      hideMine(p);
+    }
+  }
+
+  /* ------------------------------------------------------------------ sync loop */
+  var observer = null, scheduled = false, syncTimer = null;
+
+  function sync() {
+    var p = qamParts();
+    if (!p) {
+      if (wrapperEl && !wrapperEl.isConnected) wrapperEl = null;
+      if (tabEl && !tabEl.isConnected) tabEl = null;
+      return;
+    }
+    if (!tpl) tpl = grabTpl(p);
+    if (!document.getElementById(TAB_ID) || !tabEl || !tabEl.isConnected) buildTab(p);
+    if (!document.getElementById(PANEL_ID) || !wrapperEl || !wrapperEl.isConnected) buildPanel(p);
+    if (!active) {
+      if (wrapperEl && wrapperEl.style.display !== 'none') wrapperEl.style.display = 'none';
+      return;
+    }
+    if (stockTabSelected(p)) { /* user clicked a native tab */
+      hideMine(p);
+      return;
+    }
+    showMine(p);
+  }
+
+  function scheduleSync() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(function () {
+      scheduled = false;
+      try { sync(); } catch (e) { /* never break GamepadUI */ }
+    }, 80);
+  }
+
+  function onTablistClick(e) {
+    var node = e.target;
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute('role') === 'tab') {
+        if (node.id !== TAB_ID && active) {
+          var p = qamParts();
+          if (p) hideMine(p);
+        }
+        break;
+      }
+      node = node.parentNode;
+    }
+  }
+
+  function startObserver() {
+    if (observer) return;
+    observer = new MutationObserver(scheduleSync);
+    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    document.addEventListener('click', onTablistClick, true);
+    syncTimer = setInterval(function () { try { sync(); } catch (e) {} }, 1500);
+  }
+
+  function ensure() {
+    try { sync(); } catch (e) {}
+  }
+
+  window.__fhtQam = {
+    v: 1, version: QP_VERSION, api: API, ensure: ensure, activate: activate,
+    open: function () { activate(true); },
+    close: function () { activate(false); },
+    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl }; }
+  };
+  startObserver();
+  sync();
+})();
+
+})();
+
+</script>
+</body>
+</html>

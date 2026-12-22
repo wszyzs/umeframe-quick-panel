@@ -1,0 +1,64 @@
+# 单手控制驱动补丁（可选）
+
+## 为什么需要
+
+官方 UmeFrame 的 `driver.txt` 只有全局 `controllers_with_hands = true|false`，没有左/右手开关。
+Quick Panel 交接文档里的 **强制左手/右手、永久关闭左/右手、永久开启左/右手** 需要按侧控制。
+官方没有接口，所以这里给 `drivers/steamvr/driver_fht.cpp` 加 4 个实时键（与 `controllers_with_hands` 同级，改完 ≤1 秒生效，不用重启 SteamVR）：
+
+| driver.txt 键 | 取值 | 作用 |
+| --- | --- | --- |
+| `controllers_with_hands_left` / `controllers_with_hands_right` | `true`/`false` | 按侧覆盖全局 `controllers_with_hands`；`false` = 该侧手追优先，手柄让位（永久开启 / 强制该侧） |
+| `hand_off_left` / `hand_off_right` | `0`/`1` | `1` = 该侧手部永久不接管（手柄拥有该侧）（永久关闭） |
+
+补丁只改用户自己的 UmeFrame **源码副本**，重新编译后装到 `~/.local/share/frame-hand-tracking/driver/fht/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。
+
+## 应用
+
+两种方式任选其一（都在 Frame 上、普通用户身份执行）：
+
+```bash
+# 方式一：脚本（推荐，幂等；已打过会显示 already patched）
+python3 device/patch/apply_perhand.py ~/UmeFrame-src/drivers/steamvr/driver_fht.cpp
+
+# 方式二：unified diff
+cd ~/UmeFrame-src && patch -p0 < /path/to/device/patch/driver_fht_perhand.patch
+```
+
+`--check` 只检查锚点；`--diff` 输出 unified diff。补丁针对当前 `release/UmeFrame-latest-NPU-6d7162-20261222/source` 与
+`umeframe-src/UmeFrame-main` 两份源码的 `driver_fht.cpp` 做过锚点校验；其它版本若锚点变了，脚本会明确报 `anchor not found`，不会写坏文件。
+
+## 重新编译并安装驱动
+
+```bash
+# 和官方 install_sf.sh 相同的构建方式（在 Frame 上）
+cd ~/UmeFrame-src
+cmake -S . -B ~/qf-driver-build -DCMAKE_BUILD_TYPE=Release \
+      -DOPENVR_INCLUDE_DIR=/opt/steamvr/tools/hellovr_vulkan_linux/src/openvr/headers \
+      -DFHT_BUILD_TESTS=OFF -DFHT_BUILD_SETTINGS=OFF -DFHT_BUILD_STEAMVR_DRIVER=ON \
+      -DFHT_ONNXRUNTIME_DIR=$HOME/.local/share/frame-hand-tracking/onnxruntime \
+      -DFHT_NCNN_DIR=$HOME/.local/share/frame-hand-tracking/ncnn
+cmake --build ~/qf-driver-build -j4 --target driver_fht
+
+ROOT=$HOME/.local/share/frame-hand-tracking
+cp -a "$ROOT/driver/fht" "$ROOT/backup-fht-$(date +%Y%m%d-%H%M%S)"   # 先备份
+rm -rf "$ROOT/driver/fht"
+cp -a ~/qf-driver-build/fht "$ROOT/driver/fht"
+systemctl --user restart steamvr.service   # 让 SteamVR 重新加载驱动
+```
+
+## 验证
+
+```bash
+# 驱动 .so 里是否已有新键（Quick Panel 也用同样的检测自动启用单手开关）
+grep -c hand_off_left $HOME/.local/share/frame-hand-tracking/driver/fht/bin/linux_arm64/driver_fht.so
+
+# 打开面板：单侧开关不再置灰；或在 driver.txt 里手动写 hand_off_left = 1 看左手是否消失
+```
+
+未打补丁时 Quick Panel 仍可用：主开关、强制双手（全局 `controllers_with_hands=false`）、备份/还原、语言同步、
+防卡保护都正常；左/右单侧按钮会置灰并显示提示。
+
+## 回滚
+
+用上面 `backup-fht-*` 目录覆盖回 `$ROOT/driver/fht` 并重启 SteamVR 即可；Quick Panel 的“还原”只还原配置，不动驱动二进制。

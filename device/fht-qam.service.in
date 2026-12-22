@@ -1,0 +1,14 @@
+[Unit]
+Description=UmeFrame Quick Panel daemon (QAM injector + config backend)
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@PY@ @INSTALL@/fht_qamd.py
+Restart=always
+RestartSec=2
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

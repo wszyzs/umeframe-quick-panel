@@ -1,0 +1,48 @@
+﻿--- D:\workingarea\umeframe-src\UmeFrame-main\drivers\steamvr\driver_fht.cpp
++++ D:\workingarea\umeframe-src\UmeFrame-main\drivers\steamvr\driver_fht.cpp.patched
+@@ -1643,7 +1643,8 @@
+         }
+         bool yield[2] = {false, false};
+         if (fresh) last_fresh_ = now;
+-        if (controllers_with_hands_) {
++        // UmeFrame Quick Panel: per-hand controllers_with_hands (left/right override the global switch)
++        if (controllers_with_hands_ || cwh_side_[0] || cwh_side_[1]) {
+             controllers_in_hands(now, fresh ? &pkt : nullptr, hmd, yield);
+             // Hands from another machine (the PC, fed by the Frame): the controllers here are Steam Link's copies,
+             // which stop updating once the Frame's hand takes its role back, so they look "held" right where the
+@@ -1658,7 +1659,13 @@
+                 bool relayed = fresh && (pkt.hands[s].flags & wire::kControllerHeld) != 0;
+                 yield[s] = yield[s] || relayed;
+             }
+-        }
++            // UmeFrame Quick Panel: a side with controllers_with_hands_<side> = false keeps its hand
++            for (int s = 0; s < 2; ++s)
++                if (!cwh_side_[s]) { yield[s] = false; own_held_[s] = false; }
++        }
++        // UmeFrame Quick Panel: hand_off_<side> = 1: the hand never takes that side (controller owns it)
++        for (int s = 0; s < 2; ++s)
++            if (hand_off_[s]) yield[s] = true;
+         // Frame, streaming to a PC: Steam Link builds each PC controller once, from whatever holds that hand's role
+         // on the Frame when it looks, and refuses our hands; the side is then dead on the PC for the session (a
+         // tester's controllers, 2026-11-30 and 12-01). streaming_hands = frame (default since 2026-12-02): the
+@@ -1849,6 +1856,12 @@
+         head_port_ = static_cast<uint16_t>(cfg_.get_int("head_pose_port", wire::kDefaultHeadPort));
+         assumed_capture_to_send_s_ = cfg_.get_int("assumed_frame_latency_ms", 40) * 1e-3;
+         controllers_with_hands_ = cfg_.get_bool("controllers_with_hands", true);
++        // UmeFrame Quick Panel: per-hand keys (live, like controllers_with_hands)
++        for (int s = 0; s < 2; ++s) {
++            const char* side = s ? "right" : "left";
++            cwh_side_[s] = cfg_.get_bool(std::string("controllers_with_hands_") + side, controllers_with_hands_);
++            hand_off_[s] = cfg_.get_bool(std::string("hand_off_") + side, false);
++        }
+         HeldSettings hs;
+         hs.hold_radius_m = static_cast<float>(cfg_.get_double("controller_hold_radius_m", 0.15));
+         hs.moving_mps = static_cast<float>(cfg_.get_double("controller_moving_mps", 0.10));
+@@ -2200,6 +2213,7 @@
+ #endif
+     }
+     bool controllers_with_hands_ = true, yielding_[2] = {false, false}, own_held_[2] = {false, false};
++    bool cwh_side_[2] = {true, true}, hand_off_[2] = {false, false};  // UmeFrame Quick Panel per-hand keys
+     bool no_data_ = false, streaming_controllers_first_ = true;
+     bool ev_dash_ = true, st_known_ = false, st_dash_ = false;
+     int stream_state_[2] = {0, 0};

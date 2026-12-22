@@ -1,0 +1,813 @@
+/* UmeFrame Quick Panel — QAM injected frontend (adapter).
+ * Built into device/fht_qam.js by tools/build.py (PANEL_CSS / PANEL_HTML prepended).
+ *
+ * Real QAM DOM (verified on the Frame, SteamVR GamepadUI overlay
+ * valve.steam.gamepadui.barpopup):
+ *   #QuickAccess-Menu
+ *     [role="tablist"] > [role="tab"] ... last tab is the "?" help tab
+ *     scroll container > wrapper(s) > [id^="quickaccess_content_"] ...
+ * We clone the "?" tab, insert ours right after it (like steam-frame-fan-panel),
+ * and add our own content wrapper with the same wrapper classes as the stock
+ * ones. Our UI lives in a Shadow DOM host inside that wrapper, so its CSS and
+ * ids cannot collide with native QAM nodes or other QAM plugins.
+ *
+ * All persistent state lives in fht_qamd.py; this file renders it and posts
+ * actions to http://127.0.0.1:17872.
+ */
+(function () {
+  'use strict';
+
+  var QP_VERSION = '0.1';
+  var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
+  var POLL_OPEN_MS = 1200;
+  var TAB_ID = 'fht-qam-tab';
+  var PANEL_ID = 'fht-qam-panel';
+  var HOST_ID = 'fht-qam-root';
+
+  if (window.__fhtQam && window.__fhtQam.v === 1) { window.__fhtQam.ensure(); return; }
+
+  var i18n = BUILT_I18N;
+
+  /* ------------------------------------------------------------------ state */
+  var srv = null;
+  var skew = 0;
+  var ui = {
+    armedEnableSide: null, bothPresses: 0,
+    riskClicks: 0, riskRemaining: 3, riskTimer: null,
+    tickTimer: null, pollTimer: null,
+    firstRunPending: false, bootStarted: false
+  };
+
+  /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
+  var shadow = null, host = null, el = null, forceBtns = [];
+  var wrapperEl = null, tabEl = null, tpl = null, active = false;
+
+  function $(id) { return shadow ? shadow.getElementById(id) : null; }
+  function qsa(sel) { return shadow ? Array.prototype.slice.call(shadow.querySelectorAll(sel)) : []; }
+
+  /* ------------------------------------------------------------------ helpers */
+  function viewLang() { var l = srv ? srv.lang : 'en'; return i18n[l] ? l : 'en'; }
+  function t(key) { return (i18n[viewLang()] && i18n[viewLang()][key]) || (i18n.en[key] || key); }
+  function now() { return Date.now() + skew; }
+  function toast(msg) {
+    if (!el) return;
+    el.toast.textContent = msg;
+    el.toast.classList.add('show');
+    clearTimeout(el.toast._tid);
+    el.toast._tid = setTimeout(function () { el.toast.classList.remove('show'); }, 2200);
+  }
+  function jelly(node) {
+    node.classList.remove('jelly');
+    void node.offsetWidth;
+    node.classList.add('jelly');
+  }
+  function remaining() {
+    if (!srv || !srv.force || !srv.master) return 0;
+    return Math.max(0, srv.force.endsAt - now());
+  }
+  function canModify() { return !!(srv && srv.modifiedApplied && srv.backupExists); }
+  function rendered(node) {
+    if (!node) return false;
+    var r = node.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function classList(node) {
+    return String((node && node.className) || '').split(/\s+/).filter(Boolean);
+  }
+
+  /* ------------------------------------------------------------------ API */
+  function request(method, path, body, cb) {
+    var opts = { method: method, headers: { 'Content-Type': 'application/json' }, cache: 'no-store' };
+    if (body) opts.body = JSON.stringify(body);
+    fetch(API + path, opts).then(function (r) { return r.json(); }).then(function (data) {
+      if (data && typeof data.now === 'number') skew = data.now - Date.now();
+      if (data && data.state) srv = data.state;
+      if (cb) cb(null, data);
+      render();
+    }).catch(function (err) {
+      if (cb) cb(err);
+    });
+  }
+  function refresh(cb) { request('GET', '/api/state', null, cb); }
+  function act(action, payload, cb) {
+    var body = { action: action };
+    if (payload) for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) body[k] = payload[k];
+    request('POST', '/api/action', body, function (err, data) {
+      if (err || (data && data.ok === false)) {
+        if (data && data.error) toast(String(data.error));
+      }
+      if (cb) cb(err, data);
+    });
+  }
+
+  /* ------------------------------------------------------------------ render */
+  function render() {
+    if (!srv || !el) return;
+    qsa('[data-i18n]').forEach(function (n) { n.textContent = t(n.getAttribute('data-i18n')); });
+    qsa('[data-i18n-aria]').forEach(function (n) { n.setAttribute('aria-label', t(n.getAttribute('data-i18n-aria'))); });
+    el.gearBtn.title = t('settings');
+
+    var can = canModify();
+    var installed = srv.umeInstalled !== false;
+    /* "UmeFrame is not installed" banner (created once, shown above the title block) */
+    var noUme = shadow.getElementById('noUmeWarning');
+    if (!noUme) {
+      noUme = document.createElement('div');
+      noUme.id = 'noUmeWarning';
+      noUme.className = 'no-backup-warning';
+      noUme.style.display = 'none';
+      if (el.noBackupWarning.parentNode) el.noBackupWarning.parentNode.insertBefore(noUme, el.noBackupWarning);
+    }
+    noUme.style.display = installed ? 'none' : '';
+    noUme.textContent = installed ? '' : t('notInstalled');
+    el.applyBtn.disabled = !installed;
+    el.applyBtn.classList.toggle('needs-backup', !srv.modifiedApplied);
+    el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed);
+    el.masterSwitch.disabled = !can;
+    el.masterSwitch.classList.toggle('on', !!srv.master);
+    el.masterSwitch.setAttribute('aria-checked', String(!!srv.master));
+
+    var perHand = !!srv.perHand;
+    el.permLeft.disabled = !can || !perHand;
+    el.permRight.disabled = !can || !perHand;
+    el.permLeft.classList.toggle('on', !!srv.permanentOffLeft);
+    el.permRight.classList.toggle('on', !!srv.permanentOffRight);
+    el.permLeft.setAttribute('aria-checked', String(!!srv.permanentOffLeft));
+    el.permRight.setAttribute('aria-checked', String(!!srv.permanentOffRight));
+
+    el.permOnLeft.classList.toggle('on', !!srv.permanentEnableLeft);
+    el.permOnRight.classList.toggle('on', !!srv.permanentEnableRight);
+    el.permOnLeft.classList.toggle('armed', ui.armedEnableSide === 'left');
+    el.permOnRight.classList.toggle('armed', ui.armedEnableSide === 'right');
+    el.permOnLeft.disabled = !can || !perHand || !srv.master;
+    el.permOnRight.disabled = !can || !perHand || !srv.master;
+    el.permOnLeft.setAttribute('aria-checked', String(!!srv.permanentEnableLeft));
+    el.permOnRight.setAttribute('aria-checked', String(!!srv.permanentEnableRight));
+
+    var rem = remaining();
+    var shielding = rem > 0;
+    forceBtns.forEach(function (btn) {
+      var side = btn.getAttribute('data-force');
+      var act = shielding && srv.force && srv.force.mode === side;
+      btn.classList.toggle('active', act);
+      var blocked = !can || !srv.master || shielding ||
+        (side === 'left' && (srv.permanentOffLeft || !perHand)) ||
+        (side === 'right' && (srv.permanentOffRight || !perHand)) ||
+        (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight));
+      btn.disabled = blocked;
+      btn.setAttribute('aria-pressed', String(act));
+    });
+
+    var total = Math.max(1, srv.force ? srv.force.totalMs : (srv.cooldownMs || 5000));
+    el.lockBar.style.width = (shielding ? Math.min(100, rem / total * 100) : 0) + '%';
+    el.lockLabel.textContent = (rem / 1000).toFixed(1) + 's';
+
+    var bothActive = shielding && srv.force && srv.force.mode === 'both';
+    var presses = bothActive ? 3 : ui.bothPresses;
+    el.forceBothBtn.setAttribute('data-progress', String(presses));
+    el.bothCount.textContent = presses + '/3';
+
+    var status;
+    if (!installed) status = t('statusNoInstall');
+    else if (!srv.master) status = t('off');
+    else if (shielding && srv.force.mode === 'left') status = t('leftForced');
+    else if (shielding && srv.force.mode === 'right') status = t('rightForced');
+    else if (shielding && srv.force.mode === 'both') status = t('bothForced');
+    else status = t('auto');
+    el.statusText.textContent = status;
+    el.serviceState.textContent = !installed ? t('notInstalledShort') : (srv.service === 'running' ? t('running') : t('stopped'));
+    el.serviceState.className = (installed && srv.service === 'running') ? 'ok' : 'bad';
+    el.statusDot.classList.toggle('off', !srv.master || !installed);
+
+    /* settings */
+    el.language.value = srv.lang || 'en';
+    el.language.disabled = false;
+    el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang;
+    el.languageSyncBtn.classList.toggle('ready', can && srv.lang !== srv.umeLang && !srv.syncingLang);
+    el.applyBtn.style.display = srv.modifiedApplied ? 'none' : '';
+    el.backupWarning.classList.toggle('hidden', !!srv.modifiedApplied);
+    el.restoreBtn.disabled = !can;
+    el.updateBtn.disabled = !can;
+    el.uninstallBtn.disabled = !srv.backupExists;
+    el.cooldownRange.disabled = !can;
+    el.cooldownInput.disabled = !can;
+    el.protectionSwitch.disabled = !can;
+    var secs = Math.round((srv.cooldownMs || 0) / 1000);
+    el.cooldownRange.value = String(Math.min(10, secs));
+    if (shadow.activeElement !== el.cooldownInput) el.cooldownInput.value = String(secs);
+    el.protectionSwitch.classList.toggle('on', !srv.protectionDisabled);
+    el.protectionSwitch.setAttribute('aria-checked', String(!srv.protectionDisabled));
+    el.protectionStatus.textContent = srv.protectionDisabled ? t('protectionOff') : t('protectionOn');
+    el.updateChannel.value = srv.updateChannel || 'stable';
+    el.updateChannel.disabled = !installed;
+    var uinfo = srv.updateInfo;
+    el.updateStatus.textContent = (uinfo && typeof uinfo === 'object')
+      ? (uinfo.available ? t('updateAvailable').replace('{v}', uinfo.latestVersion || '?') : t('upToDate'))
+      : '';
+    if (el.versionNote) el.versionNote.textContent = 'v' + (srv.version || '0.2.0') + ' · by 无色之羽';
+
+    /* per-hand capability note */
+    var note = shadow.getElementById('perHandNote');
+    if (!perHand) {
+      if (!note) {
+        note = document.createElement('div');
+        note.id = 'perHandNote';
+        note.className = 'perhand-note';
+        var scroll = shadow.getElementById('scrollArea');
+        if (scroll) scroll.appendChild(note);
+      }
+      note.textContent = t('perHandUnavailable');
+    } else if (note && note.parentNode) {
+      note.parentNode.removeChild(note);
+    }
+
+    if (shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
+    else if (!shielding && ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; }
+  }
+
+  function onTick() {
+    if (remaining() > 0) { render(); return; }
+    clearInterval(ui.tickTimer); ui.tickTimer = null;
+    ui.bothPresses = 0;
+    refresh();
+  }
+
+  function requireApplied() {
+    if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return false; }
+    if (canModify()) return true;
+    toast(t('needApplyBackup'));
+    return false;
+  }
+  function resetArmed() { ui.armedEnableSide = null; }
+  function forceBlockedReason(side) {
+    if (!requireApplied()) return true;
+    if (!srv.master) { toast(t('masterOffToast')); return true; }
+    if (side === 'left' && srv.permanentOffLeft) { toast(t('sideDisabled')); return true; }
+    if (side === 'right' && srv.permanentOffRight) { toast(t('sideDisabled')); return true; }
+    if (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight)) { toast(t('sideDisabled')); return true; }
+    if (side !== 'both' && !srv.perHand) { toast(t('perHandUnavailable')); return true; }
+    if (remaining() > 0) return true;
+    return false;
+  }
+  function doForce(side) {
+    if (forceBlockedReason(side)) return;
+    resetArmed(); ui.bothPresses = 0;
+    act('force', { side: side });
+  }
+
+  /* ------------------------------------------------------------------ panel DOM (once) */
+  function initPanelDom() {
+    if (shadow) return;
+    host = document.createElement('div');
+    host.id = HOST_ID;
+    host.style.cssText = 'display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;width:100%;height:100%;';
+    shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+    var OVERRIDE_CSS =
+      ':host{all:initial;color-scheme:dark;font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}' +
+      '.stage{height:100%;padding:0;display:block}' +
+      '.device{width:100%;height:100%;border-radius:0;border:0;box-shadow:none;background:#0a0d12}' +
+      '.qam{margin:0}' +
+      '.panel{margin-top:0;height:100%;border-radius:0;border:0}' +
+      '.panel-head{padding:22px 26px 8px}' +
+      '.title{font-size:34px}' +
+      '.subtitle{font-size:18px;margin-top:6px}' +
+      '.scroll{padding:8px 26px 30px}' +
+      '.row-label{font-size:20px}' +
+      '.section{font-size:20px;margin:20px 0 8px}' +
+      '.force-btn{font-size:20px;min-height:56px}' +
+      '.force-row-second{margin-top:18px}' +
+      '.note{font-size:14px}' +
+      '.no-backup-warning{font-size:14px}' +
+      '.perhand-note{margin:8px 0 0;color:#ffb35c;font-size:14px;line-height:1.5}' +
+      '.toast{position:absolute;bottom:24px}';
+    shadow.innerHTML = '<style>' + PANEL_CSS + OVERRIDE_CSS + '</style>' + PANEL_HTML;
+    var mockTabbar = shadow.querySelector('.tabbar');
+    if (mockTabbar) mockTabbar.remove();
+
+    el = {
+      masterSwitch: $('masterSwitch'), forceBothBtn: $('forceBothBtn'), bothCount: $('bothCount'),
+      lockLabel: $('lockLabel'), lockBar: $('lockBar'), statusDot: $('statusDot'), statusText: $('statusText'),
+      serviceState: $('serviceState'), permLeft: $('permLeft'), permRight: $('permRight'),
+      permOnLeft: $('permOnLeft'), permOnRight: $('permOnRight'), gearBtn: $('gearBtn'),
+      openUmeFrameBtn: $('openUmeFrameBtn'), toast: $('toast'),
+      settingsBackdrop: $('settingsBackdrop'), closeSettings: $('closeSettings'),
+      language: $('language'), languageSyncBtn: $('languageSyncBtn'), applyBtn: $('applyBtn'),
+      backupWarning: $('backupWarning'), restoreBtn: $('restoreBtn'),
+      cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'),
+      protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'), doneBtn: $('doneBtn'),
+      riskBackdrop: $('riskBackdrop'), riskClose: $('riskClose'), riskCancel: $('riskCancel'),
+      riskConfirm: $('riskConfirm'), riskCount: $('riskCount'), riskCountdown: $('riskCountdown'),
+      bothOffBackdrop: $('bothOffBackdrop'), bothOffClose: $('bothOffClose'), bothOffOk: $('bothOffOk'),
+      noBackupWarning: $('noBackupWarning'),
+      restoreBackdrop: $('restoreBackdrop'), restoreClose: $('restoreClose'), restoreCancel: $('restoreCancel'), restoreConfirm: $('restoreConfirm'),
+      updateBtn: $('updateBtn'), uninstallBtn: $('uninstallBtn'), uninstallBackdrop: $('uninstallBackdrop'), uninstallClose: $('uninstallClose'), uninstallCancel: $('uninstallCancel'), uninstallConfirm: $('uninstallConfirm'),
+      damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
+      residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
+      versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
+      updateChannel: $('updateChannel'), updateStatus: $('updateStatus'), versionNote: $('versionNote')
+    };
+    forceBtns = qsa('.force-btn');
+    bindEvents();
+    boot();
+  }
+
+  /* ------------------------------------------------------------------ events (bound once) */
+  function bindEvents() {
+    el.masterSwitch.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      resetArmed(); ui.bothPresses = 0;
+      act('set_master', { on: !srv.master });
+    });
+    forceBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var side = btn.getAttribute('data-force');
+        if (side === 'both') {
+          if (forceBlockedReason('both')) return;
+          resetArmed();
+          ui.bothPresses = Math.min(3, ui.bothPresses + 1);
+          jelly(el.forceBothBtn);
+          if (ui.bothPresses >= 3) doForce('both'); else render();
+        } else {
+          doForce(side);
+        }
+      });
+    });
+    el.openUmeFrameBtn.addEventListener('click', function () {
+      toast(t('opening'));
+      act('open_umeframe');
+    });
+
+    function togglePermanentOff(side) {
+      if (!requireApplied()) return;
+      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      resetArmed(); ui.bothPresses = 0;
+      act('set_perm_off', { side: side, on: side === 'left' ? !srv.permanentOffLeft : !srv.permanentOffRight });
+    }
+    el.permLeft.addEventListener('click', function () { togglePermanentOff('left'); });
+    el.permRight.addEventListener('click', function () { togglePermanentOff('right'); });
+
+    function togglePermanentEnable(side) {
+      if (!requireApplied()) return;
+      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      if (!srv.master) return;
+      ui.bothPresses = 0;
+      var isOn = side === 'left' ? srv.permanentEnableLeft : srv.permanentEnableRight;
+      var otherOn = side === 'left' ? srv.permanentEnableRight : srv.permanentEnableLeft;
+      if (isOn) { resetArmed(); act('set_perm_on', { side: side, on: false }); return; }
+      if (otherOn && ui.armedEnableSide !== side) {
+        ui.armedEnableSide = side; render(); toast(t('enableConfirm')); return;
+      }
+      resetArmed();
+      act('set_perm_on', { side: side, on: true });
+    }
+    el.permOnLeft.addEventListener('click', function () { togglePermanentEnable('left'); });
+    el.permOnRight.addEventListener('click', function () { togglePermanentEnable('right'); });
+
+    el.gearBtn.addEventListener('click', function () { el.settingsBackdrop.classList.add('show'); refresh(); });
+    el.closeSettings.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
+    el.doneBtn.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
+    el.settingsBackdrop.addEventListener('click', function (e) { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove('show'); });
+
+    el.language.addEventListener('change', function (e) {
+      var next = e.target.value;
+      if (next !== 'zh' && next !== 'en' && next !== 'zh-Hant') return;
+      resetArmed();
+      act('set_lang', { lang: next });
+    });
+    el.languageSyncBtn.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      if (srv.lang === srv.umeLang) return;
+      resetArmed();
+      act('lang_sync');
+    });
+
+    el.applyBtn.addEventListener('click', function () {
+      if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return; }
+      if (!srv || srv.modifiedApplied) return;
+      act('backup_apply', null, function (err, data) {
+        if (data && data.ok) toast(data.hadBackup ? t('applyBackupOverwrite') : t('applyBackupDone'));
+      });
+    });
+
+    el.restoreBtn.addEventListener('click', function () {
+      if (!srv || !srv.modifiedApplied) return;
+      el.restoreBackdrop.classList.add('show');
+    });
+    el.restoreClose.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
+    el.restoreCancel.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
+    el.restoreBackdrop.addEventListener('click', function (e) { if (e.target === el.restoreBackdrop) el.restoreBackdrop.classList.remove('show'); });
+    el.restoreConfirm.addEventListener('click', function () {
+      el.restoreBackdrop.classList.remove('show');
+      act('restore', null, function (err, data) {
+        if (!err && data && data.ok) toast(t('restoreDone'));
+        else if (!err) toast(t('restoreFailed'));
+      });
+    });
+
+    el.updateChannel.addEventListener('change', function (e) {
+      var ch = e.target.value;
+      if (ch !== 'stable' && ch !== 'beta') return;
+      act('set_update_channel', { channel: ch }, function () { refresh(); });
+    });
+    el.updateBtn.addEventListener('click', function () {
+      if (!requireApplied()) return;
+      toast(t('checkingUpdate'));
+      act('check_update', null, function (err, data) {
+        if (err || !data || data.ok === false) {
+          toast(t('updateFailed') + (data && data.error ? ': ' + data.error : ''));
+          return;
+        }
+        var info = data.updateInfo || (srv && srv.updateInfo);
+        render();
+        if (info && info.available) {
+          toast(t('updateInstalling'));
+          act('update_install', null, function (err2, data2) {
+            if (err2 || !data2 || data2.ok === false) {
+              toast(t('updateFailed') + (data2 && data2.error ? ': ' + data2.error : ''));
+              return;
+            }
+            toast(t('updateInstalled'));
+          });
+        } else {
+          toast(t('updateUpToDate'));
+        }
+      });
+    });
+    el.uninstallBtn.addEventListener('click', function () {
+      if (!srv || !srv.backupExists) return;
+      el.uninstallBackdrop.classList.add('show');
+    });
+    function closeUninstall() { el.uninstallBackdrop.classList.remove('show'); }
+    el.uninstallClose.addEventListener('click', closeUninstall);
+    el.uninstallCancel.addEventListener('click', closeUninstall);
+    el.uninstallBackdrop.addEventListener('click', function (e) { if (e.target === el.uninstallBackdrop) closeUninstall(); });
+    el.uninstallConfirm.addEventListener('click', function () {
+      closeUninstall();
+      act('uninstall', null, function (err, data) {
+        if (!err && data && data.ok) {
+          el.settingsBackdrop.classList.remove('show');
+          toast(t('uninstallDone'));
+          el.closedOverlay.classList.add('show');
+        }
+      });
+    });
+
+    el.cooldownRange.addEventListener('input', function (e) {
+      var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+      el.cooldownInput.value = String(v);
+    });
+    el.cooldownRange.addEventListener('change', function (e) {
+      var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+      act('set_cooldown', { sec: v });
+    });
+    el.cooldownInput.addEventListener('change', function (e) {
+      var v = Number(e.target.value);
+      if (!Number.isFinite(v)) v = 5;
+      v = Math.max(0, Math.min(60, Math.round(v)));
+      e.target.value = String(v);
+      act('set_cooldown', { sec: v });
+    });
+
+    function updateRiskUi() {
+      el.riskCount.textContent = ui.riskClicks + '/3';
+      el.riskCountdown.textContent = ui.riskRemaining + 's';
+      el.riskConfirm.disabled = ui.riskRemaining > 0;
+    }
+    function closeRisk() {
+      if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+      el.riskBackdrop.classList.remove('show');
+    }
+    function openRisk() {
+      ui.riskClicks = 0; ui.riskRemaining = 3; updateRiskUi();
+      el.riskBackdrop.classList.add('show');
+      if (ui.riskTimer) clearInterval(ui.riskTimer);
+      ui.riskTimer = setInterval(function () {
+        ui.riskRemaining = Math.max(0, ui.riskRemaining - 1);
+        updateRiskUi();
+        if (ui.riskRemaining <= 0) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+      }, 1000);
+    }
+    el.protectionSwitch.addEventListener('click', function () {
+      if (!srv || !canModify()) return;
+      if (srv.protectionDisabled) {
+        act('set_protection', { disabled: false }, function () { toast(t('protectionEnabledToast')); });
+      } else {
+        openRisk();
+      }
+    });
+    el.riskClose.addEventListener('click', closeRisk);
+    el.riskCancel.addEventListener('click', closeRisk);
+    el.riskBackdrop.addEventListener('click', function (e) { if (e.target === el.riskBackdrop) closeRisk(); });
+    el.riskConfirm.addEventListener('click', function () {
+      if (ui.riskRemaining > 0) return;
+      jelly(el.riskConfirm);
+      ui.riskClicks += 1; updateRiskUi();
+      if (ui.riskClicks >= 3) {
+        closeRisk();
+        act('set_protection', { disabled: true }, function () { toast(t('protectionDisabledToast')); });
+      }
+    });
+
+    function closeBothOff() { el.bothOffBackdrop.classList.remove('show'); }
+    el.bothOffClose.addEventListener('click', closeBothOff);
+    el.bothOffOk.addEventListener('click', closeBothOff);
+    el.bothOffBackdrop.addEventListener('click', function (e) { if (e.target === el.bothOffBackdrop) closeBothOff(); });
+
+    function closeResidual() { el.residualBackdrop.classList.remove('show'); }
+    function cancelResidual() { closeResidual(); el.closedOverlay.classList.add('show'); }
+    el.residualClose.addEventListener('click', cancelResidual);
+    el.residualCancel.addEventListener('click', cancelResidual);
+    el.residualBackdrop.addEventListener('click', function (e) { if (e.target === el.residualBackdrop) cancelResidual(); });
+    el.residualConfirm.addEventListener('click', function () {
+      closeResidual();
+      act('restore_residual', null, function (err, data) {
+        if (!err && data && data.ok) {
+          toast(t('restoreDone'));
+          el.settingsBackdrop.classList.add('show');
+        } else {
+          el.damagedBackdrop.classList.add('show');
+        }
+      });
+    });
+
+    function closeDamaged() { el.damagedBackdrop.classList.remove('show'); }
+    el.damagedClose.addEventListener('click', closeDamaged);
+    el.damagedOk.addEventListener('click', closeDamaged);
+    el.damagedBackdrop.addEventListener('click', function (e) { if (e.target === el.damagedBackdrop) closeDamaged(); });
+    function closeVersion() { el.versionBackdrop.classList.remove('show'); }
+    el.versionClose.addEventListener('click', function () { closeVersion(); if (ui.firstRunPending) { ui.firstRunPending = false; el.settingsBackdrop.classList.add('show'); } });
+    el.versionCancel.addEventListener('click', function () { closeVersion(); el.closedOverlay.classList.add('show'); });
+    el.versionConfirm.addEventListener('click', function () {
+      var ignore = !!el.ignoreVersionCheck.checked;
+      closeVersion();
+      act('set_ignore_version_warning', { value: ignore });
+      ui.firstRunPending = false;
+      if (!ignore) act('ack_version_boot');
+      if (!ignore && srv && !srv.backupExists) el.settingsBackdrop.classList.add('show');
+    });
+    el.ignoreVersionCheck.addEventListener('change', function (e) {
+      act('set_ignore_version_warning', { value: !!e.target.checked });
+    });
+  }
+
+  /* ------------------------------------------------------------------ boot */
+  function boot() {
+    if (ui.bootStarted) return;
+    ui.bootStarted = true;
+    refresh(function (err) {
+      if (err || !srv) { ui.bootStarted = false; setTimeout(boot, 2000); return; }
+      if (srv.restartNotice) toast(t('restartNotice'));
+      if (srv.popupBothOff) el.bothOffBackdrop.classList.add('show');
+      act('ack_popups');
+      var versionOk = srv.compatible !== false;
+      if (srv.residual) { el.residualBackdrop.classList.add('show'); }
+      else if (srv.damaged) { el.damagedBackdrop.classList.add('show'); }
+      else if (!versionOk && !srv.ignoreVersionWarning) {
+        el.ignoreVersionCheck.checked = false;
+        el.versionBackdrop.classList.add('show');
+        ui.firstRunPending = true;
+      } else if (!srv.hasOpened && !srv.backupExists && srv.umeInstalled !== false) {
+        el.settingsBackdrop.classList.add('show');
+      }
+      if (!srv.hasOpened) act('opened');
+      if (ui.pollTimer) clearInterval(ui.pollTimer);
+      ui.pollTimer = setInterval(function () { if (active) refresh(); }, POLL_OPEN_MS);
+      render();
+    });
+  }
+
+  /* ------------------------------------------------------------------ QAM discovery (real DOM) */
+  function qamParts() {
+    var root = document.getElementById('QuickAccess-Menu');
+    if (!root) return null;
+    var tablist = root.querySelector('[role="tablist"]');
+    if (!tablist) return null;
+    var bodies = Array.prototype.slice.call(root.querySelectorAll('[id^="quickaccess_content_"]'));
+    if (!bodies.length) return null;
+    var wrappers = [];
+    bodies.forEach(function (b) { if (b.parentElement && wrappers.indexOf(b.parentElement) < 0) wrappers.push(b.parentElement); });
+    var scroll = wrappers[0] && wrappers[0].parentElement;
+    if (!scroll) return null;
+    return { root: root, tablist: tablist, bodies: bodies, wrappers: wrappers, scroll: scroll };
+  }
+
+  function grabTpl(p) {
+    if (!p.wrappers.length) return null;
+    var shown = null, hidden = null;
+    p.wrappers.forEach(function (w) {
+      if (rendered(w)) { if (!shown) shown = w; }
+      else if (!hidden) hidden = w;
+    });
+    var base = shown || p.wrappers[0];
+    var baseCls = classList(base);
+    var activeExtra = '';
+    if (shown && hidden) {
+      var hSet = classList(hidden);
+      activeExtra = baseCls.filter(function (c) { return hSet.indexOf(c) < 0; }).join(' ');
+    }
+    var aSet = activeExtra ? activeExtra.split(' ') : [];
+    var wrapperCls = baseCls.filter(function (c) { return aSet.indexOf(c) < 0; }).join(' ');
+    var tabExtra = '';
+    var sel = p.tablist.querySelector('[role="tab"][aria-selected="true"]');
+    if (sel) {
+      var selSet = classList(sel);
+      var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]'));
+      for (var i = 0; i < tabs.length; i++) {
+        if (tabs[i] === sel) continue;
+        var tSet = classList(tabs[i]);
+        var diff = selSet.filter(function (c) { return tSet.indexOf(c) < 0; });
+        if (diff.length) { tabExtra = diff.join(' '); break; }
+      }
+    }
+    return { wrapperCls: wrapperCls, activeExtra: activeExtra, tabExtra: tabExtra };
+  }
+
+  function stockTabSelected(p) {
+    var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]'));
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].id === TAB_ID) continue;
+      if (tabs[i].getAttribute('aria-selected') === 'true') return true;
+    }
+    return false;
+  }
+
+  function buildTab(p) {
+    var existing = document.getElementById(TAB_ID);
+    if (existing && existing.isConnected) { tabEl = existing; return; }
+    var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).filter(function (t) { return t.id !== TAB_ID; });
+    if (!tabs.length) return;
+    var anchor = tabs[tabs.length - 1]; /* the "?" help tab */
+    var tab = anchor.cloneNode(true);
+    tab.id = TAB_ID;
+    tab.setAttribute('data-fht-qam', 'tab');
+    tab.removeAttribute('aria-labelledby');
+    tab.setAttribute('aria-label', 'UmeFrame Quick Panel');
+    tab.setAttribute('aria-controls', PANEL_ID);
+    tab.setAttribute('aria-selected', 'false');
+    tab.title = 'UmeFrame Quick Panel';
+    var svg = tab.querySelector('svg');
+    var ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">' +
+      '<path d="M12 20V8a2 2 0 0 1 4 0v7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M16 14V7a2 2 0 0 1 4 0v7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M20 14V9a2 2 0 0 1 4 0v9a8 8 0 0 1-8 8h-.6a7 7 0 0 1-6-3.2l-2.6-4.1a2 2 0 0 1 3.3-2.2L12 20" ' +
+      'stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    if (svg) svg.outerHTML = ICON;
+    else tab.insertAdjacentHTML('afterbegin', ICON);
+    tab.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      activate(true);
+    }, true);
+    tab.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault(); e.stopPropagation();
+        activate(true);
+      }
+    }, true);
+    anchor.parentNode.insertBefore(tab, anchor.nextSibling);
+    tabEl = tab;
+  }
+
+  function buildPanel(p) {
+    var existing = document.getElementById(PANEL_ID);
+    if (existing && existing.isConnected) { wrapperEl = existing; if (shadow && host.parentNode !== wrapperEl) wrapperEl.appendChild(host); return; }
+    initPanelDom();
+    var w = document.createElement('div');
+    w.id = PANEL_ID;
+    w.setAttribute('data-fht-qam', 'panel');
+    w.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
+    w.style.cssText = 'display:none;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden;';
+    w.appendChild(host);
+    p.scroll.appendChild(w);
+    wrapperEl = w;
+  }
+
+  function showMine(p) {
+    if (!wrapperEl || !shadow) initPanelDom();
+    p.wrappers.forEach(function (w) {
+      if (w === wrapperEl) return;
+      if (w.style.display !== 'none') w.style.display = 'none';
+    });
+    if (wrapperEl) {
+      wrapperEl.style.display = 'flex';
+      var cls = classList(wrapperEl).filter(function (c) { return c !== 'fht-qam-panel-wrap'; });
+      if (tpl && tpl.activeExtra) tpl.activeExtra.split(' ').forEach(function (c) { if (c && cls.indexOf(c) < 0) cls.push(c); });
+      wrapperEl.className = cls.join(' ');
+    }
+    if (tabEl) {
+      tabEl.setAttribute('aria-selected', 'true');
+      var tcls = classList(tabEl);
+      if (tpl && tpl.tabExtra) tpl.tabExtra.split(' ').forEach(function (c) { if (c && tcls.indexOf(c) < 0) tcls.push(c); });
+      tabEl.className = tcls.join(' ');
+    }
+    /* unselect the stock tabs visually */
+    Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).forEach(function (tb) {
+      if (tb === tabEl) return;
+      tb.setAttribute('aria-selected', 'false');
+      if (tpl && tpl.tabExtra) {
+        tb.className = classList(tb).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+      }
+    });
+  }
+
+  function hideMine(p) {
+    active = false;
+    if (p) {
+      p.wrappers.forEach(function (w) {
+        if (w !== wrapperEl && w.style.display === 'none') w.style.display = '';
+      });
+    }
+    if (wrapperEl) {
+      wrapperEl.style.display = 'none';
+      wrapperEl.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
+    }
+    if (tabEl) {
+      tabEl.setAttribute('aria-selected', 'false');
+      if (tpl && tpl.tabExtra) {
+        tabEl.className = classList(tabEl).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+      }
+    }
+  }
+
+  function activate(on) {
+    var p = qamParts();
+    if (!p) return;
+    if (!tpl) tpl = grabTpl(p);
+    if (!document.getElementById(TAB_ID)) buildTab(p);
+    if (!document.getElementById(PANEL_ID)) buildPanel(p);
+    active = !!on;
+    if (on) {
+      showMine(p);
+      refresh();
+    } else {
+      hideMine(p);
+    }
+  }
+
+  /* ------------------------------------------------------------------ sync loop */
+  var observer = null, scheduled = false, syncTimer = null;
+
+  function sync() {
+    var p = qamParts();
+    if (!p) {
+      if (wrapperEl && !wrapperEl.isConnected) wrapperEl = null;
+      if (tabEl && !tabEl.isConnected) tabEl = null;
+      return;
+    }
+    if (!tpl) tpl = grabTpl(p);
+    if (!document.getElementById(TAB_ID) || !tabEl || !tabEl.isConnected) buildTab(p);
+    if (!document.getElementById(PANEL_ID) || !wrapperEl || !wrapperEl.isConnected) buildPanel(p);
+    if (!active) {
+      if (wrapperEl && wrapperEl.style.display !== 'none') wrapperEl.style.display = 'none';
+      return;
+    }
+    if (stockTabSelected(p)) { /* user clicked a native tab */
+      hideMine(p);
+      return;
+    }
+    showMine(p);
+  }
+
+  function scheduleSync() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(function () {
+      scheduled = false;
+      try { sync(); } catch (e) { /* never break GamepadUI */ }
+    }, 80);
+  }
+
+  function onTablistClick(e) {
+    var node = e.target;
+    while (node && node !== document) {
+      if (node.getAttribute && node.getAttribute('role') === 'tab') {
+        if (node.id !== TAB_ID && active) {
+          var p = qamParts();
+          if (p) hideMine(p);
+        }
+        break;
+      }
+      node = node.parentNode;
+    }
+  }
+
+  function startObserver() {
+    if (observer) return;
+    observer = new MutationObserver(scheduleSync);
+    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    document.addEventListener('click', onTablistClick, true);
+    syncTimer = setInterval(function () { try { sync(); } catch (e) {} }, 1500);
+  }
+
+  function ensure() {
+    try { sync(); } catch (e) {}
+  }
+
+  window.__fhtQam = {
+    v: 1, version: QP_VERSION, api: API, ensure: ensure, activate: activate,
+    open: function () { activate(true); },
+    close: function () { activate(false); },
+    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl }; }
+  };
+  startObserver();
+  sync();
+})();

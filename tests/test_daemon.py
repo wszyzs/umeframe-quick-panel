@@ -1,0 +1,433 @@
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "device"))
+
+spec = importlib.util.spec_from_file_location("fht_qamd", ROOT / "device" / "fht_qamd.py")
+fht_qamd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fht_qamd)
+
+
+def write(p: Path, text, binary=False):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if binary:
+        p.write_bytes(text.encode() if isinstance(text, str) else text)
+    else:
+        p.write_text(text, encoding="utf-8")
+
+
+class PanelTest(unittest.TestCase):
+    def setUp(self):
+        import uuid
+        self.tmpdir = str(ROOT / '.tmp' / ('t-' + uuid.uuid4().hex))
+        os.makedirs(self.tmpdir, exist_ok=True)
+        self.home = Path(self.tmpdir)
+        self.install = self.home / "install"
+        write(self.install / "fht_qam.js", "// dummy\n")
+        write(self.install / "VERSION", "0.2.0\n")
+        write(self.install / "lang" / "zh" / "fht_settings", "ZHSETTINGS", True)
+        write(self.install / "lang" / "zh" / "settings.rml", "ZH-RML")
+        write(self.install / "lang" / "zh" / "simhei.ttf", "ZH-FONT", True)
+        write(self.install / "driver_dummy.so", "hand_off_ controllers_with_hands_", True)
+
+        cfg = self.home / ".config" / "frame-hand-tracking"
+        write(cfg / "handtracking.conf",
+              "# keep this comment\nenabled = 1\nbackend = meta\numetrack_backbone = cdsp_hmx\n")
+        write(cfg / "driver.txt",
+              "# driver\ncontrollers_with_hands = true\nhand_off_left = 0\n")
+        write(cfg / "fast_hands", "60")
+        share = self.home / ".local" / "share" / "frame-hand-tracking"
+        write(share / "bin" / "fht_settings", "ENSETTINGS", True)
+        write(share / "share" / "fht_settings" / "settings.rml", "EN-RML")
+        write(share / "share" / "fht_settings" / "fonts" / "simhei.ttf", "EN-FONT", True)
+        write(share / "VERSION", "UmeFrame 1.2.0\n")
+
+        os.environ["FHT_QAM_NO_SYSTEMCTL"] = "1"
+        os.environ["FHT_QAM_TEST_NO_UNINSTALL"] = "1"
+        os.environ["FHT_QAM_UME_VERSION"] = "1.2.0"
+        os.environ["FHT_QAM_DRIVER_PATH"] = str(self.install / "driver_dummy.so")
+        self.panel = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        self.panel.load_state()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    # ---------- helpers
+    def conf(self):
+        return (self.home / ".config/frame-hand-tracking/handtracking.conf").read_text(encoding="utf-8")
+
+    def driver(self):
+        return (self.home / ".config/frame-hand-tracking/driver.txt").read_text(encoding="utf-8")
+
+    def apply(self):
+        r = self.panel.action({"action": "backup_apply"})
+        self.assertTrue(r["ok"], r)
+        return r
+
+    def do(self, action, **kw):
+        payload = {"action": action}
+        payload.update(kw)
+        return self.panel.action(payload)
+
+    # ---------- tests
+    def test_gate_and_backup(self):
+        r = self.do("set_master", on=False)
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.panel.read_enabled(), True)
+        r = self.apply()
+        self.assertFalse(r["hadBackup"])
+        st = r["state"]
+        self.assertTrue(st["backupExists"])
+        self.assertTrue(st["modifiedApplied"])
+        self.assertEqual(st["umeLang"], "en")
+        self.assertTrue(st["perHand"])
+        self.assertEqual(st["backend"], "CDSP HMX")
+        self.assertEqual(st["model"], "Meta Quest 3")
+        self.assertFalse(self.panel.marker_present())  # backup alone does not mark
+        man = json.loads((self.home / ".config/fht-qam/backup/manifest.json").read_text())
+        rels = {e["rel"] for e in man["files"] if e["existed"]}
+        self.assertIn(".config/frame-hand-tracking/handtracking.conf", rels)
+        self.assertIn(".local/share/frame-hand-tracking/bin/fht_settings", rels)
+        self.assertIn(".local/share/frame-hand-tracking/share/fht_settings/settings.rml", rels)
+
+    def test_master_writes_conf_and_marks(self):
+        self.apply()
+        r = self.do("set_master", on=False)
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.panel.read_enabled())
+        self.assertIn("# keep this comment", self.conf())
+        self.assertIn("enabled = 0", self.conf())
+        self.assertTrue(self.panel.marker_present())
+        r = self.do("set_master", on=True)
+        self.assertTrue(r["ok"])
+        self.assertTrue(self.panel.read_enabled())
+
+    def test_force_both_global_and_expiry(self):
+        self.apply()
+        self.panel.state()["cooldownMs"] = 300
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"], r)
+        d = self.driver()
+        self.assertIn("controllers_with_hands_left = false", d)
+        self.assertIn("controllers_with_hands_right = false", d)
+        self.assertEqual(r["state"]["force"]["mode"], "both")
+        self.assertTrue(self.panel.marker_present())
+        self.panel._end_force()
+        d = self.driver()
+        self.assertIn("controllers_with_hands_left = true", d)
+        self.assertIn("controllers_with_hands_right = true", d)
+        self.assertIsNone(self.panel.build_state()["force"])
+
+    def test_force_requires_master_and_no_perm_off(self):
+        self.apply()
+        self.do("set_master", on=False)
+        r = self.do("force", side="both")
+        self.assertFalse(r["ok"])
+        self.do("set_master", on=True)
+        self.do("set_perm_off", side="right", on=True)
+        r = self.do("force", side="both")
+        self.assertFalse(r["ok"])
+
+    def test_zero_cooldown_does_not_stick(self):
+        self.apply()
+        self.do("set_cooldown", sec=0)
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"])
+        self.assertIsNone(r["state"]["force"])
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+
+    def test_perhand_force_and_perms(self):
+        self.apply()
+        r = self.do("force", side="left")
+        self.assertTrue(r["ok"], r)
+        d = self.driver()
+        self.assertIn("controllers_with_hands_left = false", d)
+        self.assertIn("controllers_with_hands_right = true", d)
+        self.panel._end_force()
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+
+        r = self.do("set_perm_on", side="left", on=True)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        r = self.do("set_perm_off", side="left", on=True)
+        self.assertTrue(r["ok"])
+        self.assertFalse(self.panel.state()["permanentEnableLeft"])
+        self.assertIn("hand_off_left = 1", self.driver())
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+
+    def test_both_perm_off_turns_master_off(self):
+        self.apply()
+        self.do("set_perm_off", side="left", on=True)
+        r = self.do("set_perm_off", side="right", on=True)
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.panel.read_enabled())
+        st = self.panel.state()
+        self.assertFalse(st["permanentOffLeft"])
+        self.assertFalse(st["permanentOffRight"])
+        self.assertTrue(self.panel.build_state()["popupBothOff"])
+
+    def test_cooldown_clamped(self):
+        self.apply()
+        r = self.do("set_cooldown", sec=999)
+        self.assertEqual(r["state"]["cooldownMs"], 60000)
+        r = self.do("set_cooldown", sec=-3)
+        self.assertEqual(r["state"]["cooldownMs"], 0)
+
+    def test_restore_and_lang_preserved(self):
+        driver_before = self.driver()
+        self.apply()
+        self.do("set_lang", lang="zh")
+        self.do("set_master", on=False)
+        self.do("set_perm_on", side="left", on=True)
+        r = self.do("restore")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(self.panel.read_enabled())  # original enabled = 1
+        self.assertEqual(self.driver(), driver_before)  # driver.txt byte-identical after restore
+        self.assertFalse(self.panel.marker_present())
+        self.assertFalse(self.panel.state()["modifiedApplied"])
+        self.assertTrue(self.panel.state()["backupExists"])
+        self.assertEqual(self.panel.state()["lang"], "zh")  # UI language untouched
+        self.assertTrue(self.panel.build_state()["modifiedApplied"] is False)
+
+    def test_restore_rejects_tampered_backup(self):
+        self.apply()
+        self.do("set_master", on=False)
+        bp = self.home / ".config/fht-qam/backup/files/.config/frame-hand-tracking/handtracking.conf"
+        bp.write_text("tampered", encoding="utf-8")
+        r = self.do("restore")
+        self.assertFalse(r["ok"])
+        self.assertFalse(self.panel.read_enabled())  # live file untouched
+        self.assertTrue(self.panel.state()["modifiedApplied"])
+
+    def test_lang_sync_zh_and_en(self):
+        self.apply()
+        self.do("set_lang", lang="zh")
+        r = self.do("lang_sync")
+        self.assertTrue(r["ok"], r)
+        share = self.home / ".local/share/frame-hand-tracking"
+        self.assertEqual((share / "bin/fht_settings").read_bytes(), b"ZHSETTINGS")
+        self.assertEqual((share / "share/fht_settings/settings.rml").read_text(), "ZH-RML")
+        self.assertEqual(r["state"]["umeLang"], "zh")
+        self.assertTrue(self.panel.marker_present())
+        self.do("set_lang", lang="en")
+        r = self.do("lang_sync")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((share / "bin/fht_settings").read_bytes(), b"ENSETTINGS")
+        self.assertEqual(r["state"]["umeLang"], "en")
+
+    def test_restart_protection(self):
+        self.apply()
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        write(self.home / ".config/frame-hand-tracking/fast_hands", "90")
+        calls = []
+        self.panel._set_fast_hands = lambda rate: calls.append(rate) or True
+        self.panel.on_start()
+        st = self.panel.build_state()
+        self.assertFalse(st["permanentEnableLeft"])
+        self.assertFalse(st["permanentEnableRight"])
+        self.assertEqual(calls, [60])
+        self.assertTrue(st["restartNotice"])
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+
+    def test_restart_no_protection(self):
+        self.apply()
+        self.do("set_protection", disabled=True)
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        calls = []
+        self.panel._set_fast_hands = lambda rate: calls.append(rate) or True
+        self.panel.on_start()
+        st = self.panel.build_state()
+        self.assertTrue(st["permanentEnableLeft"])
+        self.assertTrue(st["permanentEnableRight"])
+        self.assertEqual(calls, [])
+
+    def test_residual_and_damaged(self):
+        self.apply()
+        # forced uninstall: state lost but marker + backup remain
+        self.panel.unmark()
+        self.panel.marker.write_text("1")
+        (self.home / ".config/fht-qam/state.json").unlink()
+        self.panel._state = None
+        self.panel.load_state()
+        st = self.panel.build_state()
+        self.assertTrue(st["residual"])
+        self.assertFalse(st["damaged"])
+        # with marker and no backup
+        (self.home / ".config/fht-qam/backup/manifest.json").unlink()
+        st = self.panel.build_state()
+        self.assertTrue(st["damaged"])
+
+    def test_version_gate(self):
+        os.environ["FHT_QAM_UME_VERSION"] = "1.1.0"
+        st = self.panel.build_state()
+        self.assertFalse(st["compatible"])
+        self.do("set_ignore_version_warning", value=True)
+        self.assertTrue(self.panel.build_state()["ignoreVersionWarning"])
+        os.environ["FHT_QAM_UME_VERSION"] = "1.2.0"
+
+    def test_not_installed(self):
+        import shutil
+        shutil.rmtree(self.home / ".config" / "frame-hand-tracking")
+        shutil.rmtree(self.home / ".local" / "share" / "frame-hand-tracking")
+        st = self.panel.build_state()
+        self.assertFalse(st["umeInstalled"])
+        self.assertFalse(st["master"])
+        self.assertEqual(st["backend"], "-")
+        self.assertEqual(st["service"], "stopped")
+        r = self.do("backup_apply")
+        self.assertFalse(r["ok"])
+        self.assertIn("not installed", r["error"])
+        # nothing was created where UmeFrame should live
+        self.assertFalse((self.home / ".config" / "frame-hand-tracking").exists())
+        self.assertFalse((self.home / ".config" / "fht-qam" / "backup" / "manifest.json").exists())
+
+    def test_http_api(self):
+        server = fht_qamd.make_server(self.panel, 0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/state" % port, timeout=3) as r:
+                st = json.loads(r.read())
+                self.assertTrue(st["ok"])
+                self.assertIn("state", st)
+                self.assertTrue(st["state"]["master"])
+            req = urllib.request.Request(
+                "http://127.0.0.1:%d/api/action" % port,
+                data=json.dumps({"action": "backup_apply"}).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                res = json.loads(r.read())
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["state"]["backupExists"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    # ---------- update channel
+    def test_version_compare(self):
+        gt = fht_qamd.version_gt
+        self.assertTrue(gt("0.2.1", "0.2.0"))
+        self.assertTrue(gt("v0.3.0", "0.2.9"))
+        self.assertTrue(gt("0.3.0-beta.1", "0.2.1"))
+        self.assertTrue(gt("0.3.0", "0.3.0-beta.1"))
+        self.assertTrue(gt("0.3.0-beta.2", "0.3.0-beta.1"))
+        self.assertFalse(gt("0.3.0-beta.1", "0.3.0"))
+        self.assertFalse(gt("0.2.0", "0.2.0"))
+        self.assertFalse(gt("garbage", "0.2.0"))
+        self.assertEqual(fht_qamd.parse_version("v0.2.1-beta.1+abc"), ((0, 2, 1), "beta.1"))
+
+    def test_update_channel_and_check(self):
+        self.assertEqual(self.panel.version(), "0.2.0")
+        stable = {"tag_name": "v0.2.1", "draft": False, "prerelease": False, "html_url": "https://example.invalid/r/0.2.1",
+                  "body": "stable notes",
+                  "assets": [{"name": "umeframe-quick-panel-0.2.1.tar.gz", "browser_download_url": "https://example.invalid/0.2.1.tar.gz",
+                              "size": 10, "digest": "sha256:" + "a" * 64}]}
+        beta = {"tag_name": "v0.3.0-beta.1", "draft": False, "prerelease": True, "html_url": "https://example.invalid/r/0.3.0-beta.1",
+                "body": "",
+                "assets": [{"name": "umeframe-quick-panel-0.3.0-beta.1.tar.gz", "browser_download_url": "https://example.invalid/b.tar.gz",
+                            "size": 10, "digest": "sha256:" + "b" * 64}]}
+        draft = {"tag_name": "v9.9.9", "draft": True, "prerelease": False, "assets": []}
+        self.panel._http_json = lambda url: [draft, beta, stable]
+        r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        info = r["updateInfo"]
+        self.assertTrue(info["available"])
+        self.assertEqual(info["latestVersion"], "0.2.1")
+        self.assertEqual(info["sha256"], "a" * 64)
+        # beta channel sees the prerelease and prefers the higher version
+        self.do("set_update_channel", channel="beta")
+        r = self.do("check_update")
+        self.assertEqual(r["updateInfo"]["latestVersion"], "0.3.0-beta.1")
+        self.assertTrue(r["updateInfo"]["available"])
+        # switching channel clears cached info
+        self.do("set_update_channel", channel="stable")
+        self.assertIsNone(self.panel.state()["updateInfo"])
+        r = self.do("set_update_channel", channel="nope")
+        self.assertFalse(r["ok"])
+        # install without check fails
+        self.assertFalse(self.do("update_install")["ok"])
+
+    def _update_package(self, version="0.2.1"):
+        import io, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            def add(name, data, mode=0o644):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = mode
+                tf.addfile(info, io.BytesIO(data))
+            add("VERSION", (version + "\n").encode())
+            add("device/fht_qamd.py", b"NEW-DAEMON", 0o755)
+            add("device/fht_qam.js", b"NEW-JS")
+            add("device/lang/zh/settings.rml", b"NEW-RML")
+        return buf.getvalue()
+
+    def test_update_install_verifies_and_installs(self):
+        import hashlib
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        pkg = self._update_package("0.2.1")
+        sig = hashlib.sha256(pkg).hexdigest()
+        self.panel.state()["updateInfo"] = {
+            "available": True, "latestVersion": "0.2.1", "downloadUrl": "https://example.invalid/pkg.tar.gz",
+            "sha256": sig, "assetName": "umeframe-quick-panel-0.2.1.tar.gz",
+        }
+        self.panel._http_get = lambda url, dest: open(dest, "wb").write(pkg)
+        r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["installedVersion"], "0.2.1")
+        self.assertEqual((self.install / "fht_qamd.py").read_bytes(), b"NEW-DAEMON")
+        self.assertEqual((self.install / "fht_qam.js").read_bytes(), b"NEW-JS")
+        self.assertEqual((self.install / "lang" / "zh" / "settings.rml").read_bytes(), b"NEW-RML")
+        self.assertEqual((self.install / "VERSION").read_text().strip(), "0.2.1")
+        self.assertEqual(self.panel.version(), "0.2.1")
+        self.assertIsNone(self.panel.state()["updateInfo"])
+        self.assertFalse((self.home / ".config/fht-qam/update.tmp").exists())
+
+    def test_update_install_rejects_bad_checksum_and_paths(self):
+        import hashlib, io, tarfile
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        pkg = self._update_package("0.2.2")
+        self.panel.state()["updateInfo"] = {
+            "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/pkg.tar.gz",
+            "sha256": "c" * 64,
+        }
+        self.panel._http_get = lambda url, dest: open(dest, "wb").write(pkg)
+        r = self.do("update_install")
+        self.assertFalse(r["ok"])
+        self.assertIn("checksum", r["error"])
+        self.assertEqual((self.install / "fht_qamd.py").read_text() if (self.install / "fht_qamd.py").exists() else "", "")
+        # path traversal member is rejected
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo("device/../../evil.txt")
+            info.size = 1
+            tf.addfile(info, io.BytesIO(b"x"))
+        evil = buf.getvalue()
+        self.panel.state()["updateInfo"] = {
+            "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/e.tar.gz",
+            "sha256": hashlib.sha256(evil).hexdigest(),
+        }
+        self.panel._http_get = lambda url, dest: open(dest, "wb").write(evil)
+        r = self.do("update_install")
+        self.assertFalse(r["ok"])
+        self.assertIn("bad archive", r["error"])
+        self.assertFalse((self.install / "fht_qamd.py").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

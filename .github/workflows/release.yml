@@ -1,0 +1,33 @@
+﻿name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build self-update package
+        run: python tools/make_release.py
+      - name: Publish GitHub release (stable or beta by tag)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          PRE=""
+          case "$VER" in *-*) PRE="--prerelease" ;; esac
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" dist/*.tar.gz dist/update.json dist/SHA256SUMS --clobber
+          else
+            gh release create "v$VER" dist/umeframe-quick-panel-$VER.tar.gz dist/update.json dist/SHA256SUMS \
+              --title "UmeFrame Quick Panel v$VER" --notes "UmeFrame Quick Panel v$VER" $PRE
+          fi
