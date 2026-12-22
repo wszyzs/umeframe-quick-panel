@@ -187,7 +187,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-6';
+  var QP_VERSION = '0.2.1-7';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -1051,12 +1051,17 @@
    * Blocking dialogs (residual / damaged / incompatible version) are re-shown
    * by syncBlockingModals() whenever the panel is opened again. */
   function closeTransientModals() {
+    /* Closing the panel or switching to a native tab cancels every multi-press
+     * progress and pending confirmation. None of it is persisted anywhere. */
+    resetArmed();
+    ui.bothPresses = 0;
+    if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+    ui.riskClicks = 0; ui.riskRemaining = 3;
     if (!el) return;
     ['settingsBackdrop', 'restoreBackdrop', 'uninstallBackdrop', 'riskBackdrop', 'bothOffBackdrop',
      'residualBackdrop', 'damagedBackdrop', 'versionBackdrop'].forEach(function (k) {
       if (el[k]) el[k].classList.remove('show');
     });
-    if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
   }
 
   function syncBlockingModals() {
