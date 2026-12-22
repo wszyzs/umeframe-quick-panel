@@ -449,19 +449,30 @@
 
     <div class="field">
       <label for="language" data-i18n="language">Language</label>
-      <select id="language">
-        <option value="zh">中文（简体）</option>
-        <option value="en">English</option>
-      </select>
+      <div class="fht-dd" id="languageDD">
+        <button type="button" class="fht-dd-btn" id="languageBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Language">
+          <span id="languageLabel">English</span><span class="fht-dd-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="fht-dd-list" id="languageList" role="listbox">
+          <button type="button" class="fht-dd-item" role="option" data-lang="en">English</button>
+          <button type="button" class="fht-dd-item" role="option" data-lang="zh">中文（简体）</button>
+          <button type="button" class="fht-dd-item" role="option" data-lang="zh-Hant">繁體中文（台灣）</button>
+        </div>
+      </div>
       <button class="secondary" id="languageSyncBtn" style="margin-top:12px" data-i18n="languageSync">语言同步到 UmeFrame</button>
     </div>
 
     <div class="settings-row">
       <div class="row-label" data-i18n="updateChannel">Update channel</div>
-      <select id="updateChannel" style="width:170px;height:46px">
-        <option value="stable" data-i18n="channelStable">Stable</option>
-        <option value="beta" data-i18n="channelBeta">Beta</option>
-      </select>
+      <div class="fht-dd" id="updateChannelDD" style="width:220px;flex:0 0 auto">
+        <button type="button" class="fht-dd-btn" id="updateChannelBtn" aria-haspopup="listbox" aria-expanded="false">
+          <span id="updateChannelLabel">Stable</span><span class="fht-dd-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="fht-dd-list" id="updateChannelList" role="listbox">
+          <button type="button" class="fht-dd-item" role="option" data-channel="stable" data-i18n="channelStable">Stable</button>
+          <button type="button" class="fht-dd-item" role="option" data-channel="beta" data-i18n="channelBeta">Beta (pre-releases)</button>
+        </div>
+      </div>
     </div>
     <div class="note-sm" id="updateStatus"></div>
 

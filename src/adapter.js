@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.0-2';
+  var QP_VERSION = '0.2.0-3';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -184,8 +184,14 @@
     el.statusDot.classList.toggle('off', !srv.master || !installed);
 
     /* settings */
-    el.language.value = srv.lang || 'en';
-    el.language.disabled = false;
+    var LANG_NAMES = { en: 'English', zh: '中文（简体）', 'zh-Hant': '繁體中文（台灣）' };
+    if (el.languageLabel) el.languageLabel.textContent = LANG_NAMES[srv.lang] || 'English';
+    if (el.languageBtn) el.languageBtn.disabled = false;
+    Array.prototype.slice.call(el.languageList ? el.languageList.querySelectorAll('.fht-dd-item') : []).forEach(function (it) {
+      var on = it.getAttribute('data-lang') === srv.lang;
+      it.classList.toggle('on', on);
+      it.setAttribute('aria-selected', String(on));
+    });
     el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang;
     el.languageSyncBtn.classList.toggle('ready', can && srv.lang !== srv.umeLang && !srv.syncingLang);
     el.applyBtn.style.display = srv.modifiedApplied ? 'none' : '';
@@ -202,8 +208,13 @@
     el.protectionSwitch.classList.toggle('on', !srv.protectionDisabled);
     el.protectionSwitch.setAttribute('aria-checked', String(!srv.protectionDisabled));
     el.protectionStatus.textContent = srv.protectionDisabled ? t('protectionOff') : t('protectionOn');
-    el.updateChannel.value = srv.updateChannel || 'stable';
-    el.updateChannel.disabled = !installed;
+    if (el.updateChannelLabel) el.updateChannelLabel.textContent = srv.updateChannel === 'beta' ? t('channelBeta') : t('channelStable');
+    if (el.updateChannelBtn) el.updateChannelBtn.disabled = !installed;
+    Array.prototype.slice.call(el.updateChannelList ? el.updateChannelList.querySelectorAll('.fht-dd-item') : []).forEach(function (it) {
+      var on = it.getAttribute('data-channel') === (srv.updateChannel || 'stable');
+      it.classList.toggle('on', on);
+      it.setAttribute('aria-selected', String(on));
+    });
     var uinfo = srv.updateInfo;
     el.updateStatus.textContent = (uinfo && typeof uinfo === 'object')
       ? (uinfo.available ? t('updateAvailable').replace('{v}', uinfo.latestVersion || '?') : t('upToDate'))
@@ -291,7 +302,17 @@
       '.backdrop{padding:10px}' +
       '.modal{width:100%;max-width:100%;max-height:100%;box-sizing:border-box;padding:22px 24px 20px}' +
       '.closed-overlay{padding:10px}' +
-      '.closed-box{max-height:100%;overflow:auto}';
+      '.closed-box{max-height:100%;overflow:auto}' +
+      '.fht-dd{position:relative;width:100%}' +
+      '.fht-dd-btn{width:100%;height:52px;border-radius:14px;border:1px solid #3a4a61;background:#0b1119;color:#eef4ff;font:inherit;font-size:20px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;cursor:pointer}' +
+      '.fht-dd-btn:disabled{opacity:.45;cursor:not-allowed}' +
+      '.fht-dd.open .fht-dd-caret{transform:rotate(180deg)}' +
+      '.fht-dd-list{display:none;margin-top:8px;border:1px solid #3a4a61;border-radius:14px;background:#0b1119;overflow:hidden}' +
+      '.fht-dd.open .fht-dd-list{display:block}' +
+      '.fht-dd-item{display:block;width:100%;text-align:left;padding:13px 14px;font:inherit;font-size:19px;color:#dfe9f7;background:transparent;border:0;border-bottom:1px solid #1c2635;cursor:pointer}' +
+      '.fht-dd-item:last-child{border-bottom:0}' +
+      '.fht-dd-item.on{color:#fff;background:#17395c}' +
+      '.fht-dd-item:hover{background:#132a40}';
     shadow.innerHTML = '<style>' + PANEL_CSS + OVERRIDE_CSS + '</style>' + PANEL_HTML;
     var mockTabbar = shadow.querySelector('.tabbar');
     if (mockTabbar) mockTabbar.remove();
@@ -316,7 +337,9 @@
       damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
       residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
       versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
-      updateChannel: $('updateChannel'), updateStatus: $('updateStatus'), versionNote: $('versionNote')
+      updateStatus: $('updateStatus'), versionNote: $('versionNote'),
+      languageDD: $('languageDD'), languageBtn: $('languageBtn'), languageLabel: $('languageLabel'), languageList: $('languageList'),
+      updateChannelDD: $('updateChannelDD'), updateChannelBtn: $('updateChannelBtn'), updateChannelLabel: $('updateChannelLabel'), updateChannelList: $('updateChannelList')
     };
     forceBtns = qsa('.force-btn');
     bindEvents();
@@ -380,8 +403,31 @@
     el.doneBtn.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
     el.settingsBackdrop.addEventListener('click', function (e) { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove('show'); });
 
-    el.language.addEventListener('change', function (e) {
-      var next = e.target.value;
+    function closeDDs(except) {
+      [el.languageDD, el.updateChannelDD].forEach(function (dd) {
+        if (!dd || dd === except) return;
+        dd.classList.remove('open');
+        var b = dd.querySelector('.fht-dd-btn');
+        if (b) b.setAttribute('aria-expanded', 'false');
+      });
+    }
+    function toggleDD(dd, btn) {
+      if (!dd || !btn || btn.disabled) return;
+      var open = !dd.classList.contains('open');
+      closeDDs(dd);
+      dd.classList.toggle('open', open);
+      btn.setAttribute('aria-expanded', String(open));
+    }
+    if (el.languageBtn) el.languageBtn.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      toggleDD(el.languageDD, el.languageBtn);
+    });
+    if (el.languageList) el.languageList.addEventListener('click', function (e) {
+      var it = e.target && e.target.closest ? e.target.closest('[data-lang]') : null;
+      if (!it) return;
+      e.preventDefault(); e.stopPropagation();
+      closeDDs();
+      var next = it.getAttribute('data-lang');
       if (next !== 'zh' && next !== 'en' && next !== 'zh-Hant') return;
       resetArmed();
       act('set_lang', { lang: next });
@@ -416,10 +462,23 @@
       });
     });
 
-    el.updateChannel.addEventListener('change', function (e) {
-      var ch = e.target.value;
+    if (el.updateChannelBtn) el.updateChannelBtn.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      toggleDD(el.updateChannelDD, el.updateChannelBtn);
+    });
+    if (el.updateChannelList) el.updateChannelList.addEventListener('click', function (e) {
+      var it = e.target && e.target.closest ? e.target.closest('[data-channel]') : null;
+      if (!it) return;
+      e.preventDefault(); e.stopPropagation();
+      closeDDs();
+      var ch = it.getAttribute('data-channel');
       if (ch !== 'stable' && ch !== 'beta') return;
       act('set_update_channel', { channel: ch }, function () { refresh(); });
+    });
+    /* clicking anywhere else (in the panel) closes open dropdowns */
+    if (shadow) shadow.addEventListener('click', function (e) {
+      var dd = e.target && e.target.closest ? e.target.closest('.fht-dd') : null;
+      closeDDs(dd);
     });
     el.updateBtn.addEventListener('click', function () {
       if (!requireApplied()) return;

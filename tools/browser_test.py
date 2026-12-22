@@ -258,7 +258,14 @@ def main():
 
         # 8) language: zh-Hant + sync
         cdp.ev("document.getElementById('fht-qam-root').shadowRoot.getElementById('gearBtn').click()")
-        cdp.ev("(function(){var s=" + SR + ";var l=s.getElementById('language');l.value='zh-Hant';l.dispatchEvent(new Event('change'));})()")
+        cdp.ev("document.getElementById('fht-qam-root').shadowRoot.getElementById('updateChannelBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('updateChannelDD').classList.contains('open')"), 5, "channel options appear")
+        assert cdp.ev(SR + ".getElementById('updateChannelList').querySelectorAll('.fht-dd-item').length") == 2, "channel options count"
+        cdp.ev("document.getElementById('fht-qam-root').shadowRoot.getElementById('updateChannelList').querySelector('[data-channel=\"stable\"]').click()")
+        cdp.ev("(function(){var s=" + SR + ";s.getElementById('languageBtn').click();})()")
+        wait(lambda: cdp.ev(SR + ".getElementById('languageDD').classList.contains('open')"), 5, "language options appear")
+        assert cdp.ev(SR + ".getElementById('languageList').querySelectorAll('.fht-dd-item').length") == 3, "language options count"
+        cdp.ev("(function(){var s=" + SR + ";s.getElementById('languageList').querySelector('[data-lang=\"zh-Hant\"]').click();})()")
         wait(lambda: cdp.ev(SR + ".querySelector('.title').textContent") == "攝影機手部追蹤", 8, "zh-Hant title")
         print("ok: zh-Hant UI language")
         cdp.ev(SR + ".getElementById('languageSyncBtn').click()")
