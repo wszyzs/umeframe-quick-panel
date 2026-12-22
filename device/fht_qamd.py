@@ -441,9 +441,12 @@ class QuickPanel:
         self.ume_cfg = self.home / ".config" / "frame-hand-tracking"
         self.ume_share = self.home / ".local" / "share" / "frame-hand-tracking"
         self.qp_cfg = self.home / ".config" / "fht-qam"
-        self.backup = self.qp_cfg / "backup"
+        # Backup + marker live in a user data directory OUTSIDE the program and
+        # state folders, so removing/updating the plugin cannot take the backup
+        # with it by accident. Normal uninstall still removes it after restoring.
+        self.backup = self.home / ".local" / "share" / "umeframe-quick-panel-backup"
         self.state_file = self.qp_cfg / "state.json"
-        self.marker = self.qp_cfg / "marker"
+        self.marker = self.backup / "marker"
         self.install_dir = Path(install_dir) if install_dir else Path(__file__).resolve().parent
         self.lang_dir = self.install_dir / "lang"
         self.js_path = self.install_dir / "fht_qam.js"
@@ -454,6 +457,7 @@ class QuickPanel:
 
     # ---------------- persistence
     def load_state(self) -> dict:
+        self._migrate_legacy_backup()
         st = default_state()
         try:
             raw = json.loads(self.state_file.read_text(encoding="utf-8"))
@@ -486,6 +490,24 @@ class QuickPanel:
         st["updateChannel"] = st["updateChannel"] if st["updateChannel"] in ("stable", "beta") else "stable"
         self._state = st
         return st
+
+    def _migrate_legacy_backup(self):
+        """Older builds kept backup/ + marker in ~/.config/fht-qam; move them once."""
+        old = self.qp_cfg / "backup"
+        try:
+            if (self.backup / "manifest.json").is_file() or not (old / "manifest.json").is_file():
+                return
+            if self.backup.exists():
+                shutil.rmtree(self.backup, ignore_errors=True)
+            self.backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(self.backup))
+            old_marker = self.qp_cfg / "marker"
+            if old_marker.is_file() and not self.marker.exists():
+                shutil.copy2(str(old_marker), str(self.marker))
+                old_marker.unlink()
+            log.info("migrated backup from %s to %s", old, self.backup)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("backup migration failed: %s", exc)
 
     def state(self) -> dict:
         if self._state is None:
@@ -976,6 +998,7 @@ class QuickPanel:
             "umeLang": ume_lang,
             "updateChannel": st.get("updateChannel", "stable"),
             "updateInfo": st.get("updateInfo"),
+            "backupPath": str(self.backup),
         })
         return out
 
@@ -1407,9 +1430,10 @@ class QuickPanel:
             return
         install = str(self.install_dir)
         cfg = str(self.qp_cfg)
+        backup = str(self.backup)
         script = (
             "sleep 1; systemctl --user disable --now fht-qam.service >/dev/null 2>&1; "
-            "rm -rf %s %s" % (shquote(install), shquote(cfg))
+            "rm -rf %s %s %s" % (shquote(install), shquote(cfg), shquote(backup))
         )
         try:
             subprocess.Popen(["sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

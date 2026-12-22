@@ -96,7 +96,7 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(st["backend"], "CDSP HMX")
         self.assertEqual(st["model"], "Meta Quest 3")
         self.assertFalse(self.panel.marker_present())  # backup alone does not mark
-        man = json.loads((self.home / ".config/fht-qam/backup/manifest.json").read_text())
+        man = json.loads((self.panel.backup / "manifest.json").read_text())
         rels = {e["rel"] for e in man["files"] if e["existed"]}
         self.assertIn(".config/frame-hand-tracking/handtracking.conf", rels)
         self.assertIn(".local/share/frame-hand-tracking/bin/fht_settings", rels)
@@ -204,7 +204,7 @@ class PanelTest(unittest.TestCase):
     def test_restore_rejects_tampered_backup(self):
         self.apply()
         self.do("set_master", on=False)
-        bp = self.home / ".config/fht-qam/backup/files/.config/frame-hand-tracking/handtracking.conf"
+        bp = self.panel.backup / "files/.config/frame-hand-tracking/handtracking.conf"
         bp.write_text("tampered", encoding="utf-8")
         r = self.do("restore")
         self.assertFalse(r["ok"])
@@ -267,7 +267,7 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(st["residual"])
         self.assertFalse(st["damaged"])
         # with marker and no backup
-        (self.home / ".config/fht-qam/backup/manifest.json").unlink()
+        (self.panel.backup / "manifest.json").unlink()
         st = self.panel.build_state()
         self.assertTrue(st["damaged"])
 
@@ -293,7 +293,7 @@ class PanelTest(unittest.TestCase):
         self.assertIn("not installed", r["error"])
         # nothing was created where UmeFrame should live
         self.assertFalse((self.home / ".config" / "frame-hand-tracking").exists())
-        self.assertFalse((self.home / ".config" / "fht-qam" / "backup" / "manifest.json").exists())
+        self.assertFalse((self.panel.backup / "manifest.json").exists())
 
     def test_http_api(self):
         server = fht_qamd.make_server(self.panel, 0)

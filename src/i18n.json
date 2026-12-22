@@ -84,7 +84,8 @@
     "updateInstalled": "Update installed · restarting the service",
     "updateFailed": "Update failed",
     "updateAvailable": "Update available: v{v}",
-    "upToDate": "You are on the latest version of this channel"
+    "upToDate": "You are on the latest version of this channel",
+    "backupPathLabel": "Backup location: {p}"
   },
   "zh": {
     "docTitle": "摄像头手追 · UmeFrame QAM",
@@ -170,7 +171,8 @@
     "updateInstalled": "更新已安装 · 正在重启服务",
     "updateFailed": "更新失败",
     "updateAvailable": "有可用更新：v{v}",
-    "upToDate": "当前渠道已是最新版本"
+    "upToDate": "当前渠道已是最新版本",
+    "backupPathLabel": "备份位置：{p}"
   },
   "zh-Hant": {
     "docTitle": "攝影機手部追蹤 · UmeFrame QAM",
@@ -256,6 +258,7 @@
     "updateInstalled": "更新已安裝 · 正在重新啟動服務",
     "updateFailed": "更新失敗",
     "updateAvailable": "有可用更新：v{v}",
-    "upToDate": "目前頻道已是最新版本"
+    "upToDate": "目前頻道已是最新版本",
+    "backupPathLabel": "備份位置：{p}"
   }
 }

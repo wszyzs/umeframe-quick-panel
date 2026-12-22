@@ -3,6 +3,7 @@
 set -eu
 INSTALL_DIR=${FHT_QAM_INSTALL_DIR:-$HOME/.local/share/umeframe-quick-panel}
 CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/fht-qam
+BACKUP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/umeframe-quick-panel-backup
 PORT=${FHT_QAM_PORT:-17872}
 PY=$(command -v python3 || true)
 [ -n "$PY" ] || PY=/usr/bin/python3
@@ -19,7 +20,7 @@ EOF
 echo
 echo "== files =="
 ls -l "$INSTALL_DIR" "$CFG_DIR" 2>&1 || true
-ls -l "$CFG_DIR/backup" 2>&1 || true
+ls -l "$BACKUP_DIR" 2>&1 || true
 echo
 echo "== CDP targets (8081) =="
 "$PY" - <<'EOF' 2>&1 || true

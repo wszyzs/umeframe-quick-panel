@@ -29,7 +29,7 @@
 | 屏蔽时长 0–10s 滑块 / 0–60s 输入 clamp | `set_cooldown` 后端 clamp 0..60000ms |
 | 版本不兼容弹窗（中上英下、强制启用、每次重启提示、勾选永久忽略） | 读 `~/.local/share/frame-hand-tracking/VERSION`（兼容 `1.2.0`；未知视为兼容）；`ignoreVersionWarning` 持久化，未勾选每次启动弹 |
 | 备份只含 UmeFrame 一侧会被改的文件 | `handtracking.conf`、`driver.txt`、`fast_hands`、`bin/fht_settings`、`share/fht_settings/settings.rml`、`fonts/simhei.ttf`；不含 UI/日志/清单/`lang`/屏蔽时长/防卡状态 |
-| 标记只在备份后真正用了会改 UmeFrame 文件的功能才写 | `set_master` / `force` / `set_perm_*` / `lang_sync` 成功后才写 `~/.config/fht-qam/marker`；`backup_apply` 不写 |
+| 标记只在备份后真正用了会改 UmeFrame 文件的功能才写 | `set_master` / `force` / `set_perm_*` / `lang_sync` 成功后才写 `~/.local/share/umeframe-quick-panel-backup/marker`；`backup_apply` 不写 |
 | 残留备份 / 已被修改 检测 | 启动状态计算 `residual`（marker+backup 且未 applied）/`damaged`（marker 且无 backup），对应弹窗与 `restore_residual` |
 | 持久化/不持久化清单 | 状态文件 `~/.config/fht-qam/state.json` 仅存交接文档 §4 列出的字段；主开关/强制模式/进度/待确认/弹窗不持久化 |
 | 与风扇面板互斥 | 只用自己前缀 `#fht-qam-root` / `window.__fhtQam` / `.fht-qam-*`，幂等注入、只插不删原生节点、不共享 timer/全局；不改风扇面板的服务/文件；检测到它时只写一行日志 |
@@ -46,7 +46,8 @@ sh install.sh
 
 ```text
 ~/.local/share/umeframe-quick-panel/   代码（fht_qamd.py、fht_qam.js、lang/）
-~/.config/fht-qam/                     状态 state.json、marker、备份 backup/、日志 qam.log
+~/.config/fht-qam/                     状态 state.json、日志 qam.log（可丢）
+~/.local/share/umeframe-quick-panel-backup/   备份（manifest.json、files/）与 marker；独立于程序/状态目录，设置面板最下方显示该路径
 ~/.config/systemd/user/fht-qam.service 用户级服务（Restart=on-failure）
 ```
 
@@ -130,6 +131,10 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 * `node --check device/fht_qam.js` 通过；驱动补丁在设备上真实编译通过。
 
 
+## 备份位置
+
+备份与 marker 放在 **`~/.local/share/umeframe-quick-panel-backup/`**（独立于程序目录和 `~/.config/fht-qam/` 状态目录，误删程序目录不会带走备份）。设置面板最下方（版本号上方）显示：`备份位置：/home/steamos/.local/share/umeframe-quick-panel-backup/`。旧版本放在 `~/.config/fht-qam/backup` 的备份会在启动时自动迁移过去。正常卸载在恢复文件并清 marker 后会连同备份目录一起删除（`uninstall.sh` / 面板内卸载一致）。
+
 ## 界面缩放
 
 面板按 540px 设计宽度排版；注入 QAM 后按真实内容 wrapper 的宽度等比缩放（`transform: scale(k)`，k = wrapper宽/540，限制 0.45–1.6），不改变设计布局，不再把字号/行压扁挤在一起；QAM 尺寸变化时自动重算。
@@ -147,7 +152,7 @@ python3 tools/browser_test.py          # 需要本机 Chrome：真实 daemon + �
 | **Stable**（默认） | 正常发布（非 pre-release） | 只收稳定版 |
 | **Beta** | 勾了 pre-release 的发布（tag 形如 `v0.2.1-beta.1`） | 连同预发布一起收，取版本号最高的一个 |
 
-* “更新”按钮现在是真的更新：`check_update` 调 GitHub Releases API（仓库默认 `UPDATE_REPO_DEFAULT`，可用环境变量 `FHT_QAM_UPDATE_REPO=owner/repo` 覆盖，也在 `state.json` 之外可配），按当前渠道挑版本、和已安装版本做 semver 比较；有新版本时下载 `umeframe-quick-panel-<ver>.tar.gz`，**先校验 SHA-256**（GitHub Release asset 的 digest，缺失则读 release 里的 `update.json`），再安全解包（只允许 `VERSION` 与 `device/`，拒绝路径穿越/链接），原子替换 `~/.local/share/umeframe-quick-panel/` 里的 `fht_qamd.py`、`fht_qam.js`、`lang/` 和 `VERSION`，最后重启用户级 `fht-qam.service`。备份、状态、标记都在 `~/.config/fht-qam/`，更新不会碰它们，也不会碰 UmeFrame 文件。
+* “更新”按钮现在是真的更新：`check_update` 调 GitHub Releases API（仓库默认 `UPDATE_REPO_DEFAULT`，可用环境变量 `FHT_QAM_UPDATE_REPO=owner/repo` 覆盖，也在 `state.json` 之外可配），按当前渠道挑版本、和已安装版本做 semver 比较；有新版本时下载 `umeframe-quick-panel-<ver>.tar.gz`，**先校验 SHA-256**（GitHub Release asset 的 digest，缺失则读 release 里的 `update.json`），再安全解包（只允许 `VERSION` 与 `device/`，拒绝路径穿越/链接），原子替换 `~/.local/share/umeframe-quick-panel/` 里的 `fht_qamd.py`、`fht_qam.js`、`lang/` 和 `VERSION`，最后重启用户级 `fht-qam.service`。备份在 `~/.local/share/umeframe-quick-panel-backup/`（marker 同目录）、状态在 `~/.config/fht-qam/`，更新不会碰它们，也不会碰 UmeFrame 文件。
 * 检查结果显示在设置面板版本号上方：`Update available: vX` / `You are on the latest version of this channel`；无更新时点更新只提示已是最新。
 * 打包：`python3 tools/make_release.py` 生成 `dist/umeframe-quick-panel-<ver>.tar.gz`、`dist/update.json`、`dist/SHA256SUMS`。
 * 发布：`GH_TOKEN=... python3 tools/publish.py`（或 `--prerelease` 发 beta）：用 Git Data API 提交全部源码到 `main`，创建 `v<ver>` Release 并上传 tarball / `update.json` / `SHA256SUMS`；`UPDATE_REPO_DEFAULT` 会自动改成发布账号。推一个 `v*` tag 也会触发 `.github/workflows/release.yml` 自动打包发布（tag 带 `-` 自动标 pre-release → Beta 渠道）。

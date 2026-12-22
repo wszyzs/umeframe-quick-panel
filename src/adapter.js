@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.0-3';
+  var QP_VERSION = '0.2.1';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -219,7 +219,8 @@
     el.updateStatus.textContent = (uinfo && typeof uinfo === 'object')
       ? (uinfo.available ? t('updateAvailable').replace('{v}', uinfo.latestVersion || '?') : t('upToDate'))
       : '';
-    if (el.versionNote) el.versionNote.textContent = 'v' + (srv.version || '0.2.0') + ' · by 无色之羽';
+    if (el.versionNote) el.versionNote.textContent = 'v' + (srv.version || '0.2.1') + ' · by 无色之羽';
+    if (el.backupPathNote) el.backupPathNote.textContent = t('backupPathLabel').replace('{p}', srv.backupPath || '~/.local/share/umeframe-quick-panel-backup');
 
     /* per-hand capability note */
     var note = shadow.getElementById('perHandNote');
@@ -337,7 +338,7 @@
       damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
       residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
       versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
-      updateStatus: $('updateStatus'), versionNote: $('versionNote'),
+      updateStatus: $('updateStatus'), versionNote: $('versionNote'), backupPathNote: $('backupPathNote'),
       languageDD: $('languageDD'), languageBtn: $('languageBtn'), languageLabel: $('languageLabel'), languageList: $('languageList'),
       updateChannelDD: $('updateChannelDD'), updateChannelBtn: $('updateChannelBtn'), updateChannelLabel: $('updateChannelLabel'), updateChannelList: $('updateChannelList')
     };

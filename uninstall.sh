@@ -5,6 +5,7 @@ set -eu
 
 INSTALL_DIR=${FHT_QAM_INSTALL_DIR:-$HOME/.local/share/umeframe-quick-panel}
 CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/fht-qam
+BACKUP_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/umeframe-quick-panel-backup
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 PORT=${FHT_QAM_PORT:-17872}
 PY=$(command -v python3 || true)
@@ -49,5 +50,5 @@ rm -f "$UNIT_DIR/fht-qam.service"
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 
 echo "[3/3] Removing program files and plugin state"
-rm -rf "$INSTALL_DIR" "$CFG_DIR"
+rm -rf "$INSTALL_DIR" "$CFG_DIR" "$BACKUP_DIR"
 echo "Uninstalled. UmeFrame files restored from the backup."
