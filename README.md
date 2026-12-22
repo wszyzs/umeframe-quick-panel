@@ -30,7 +30,7 @@
 - **注入**：守护进程经 GamepadUI CEF 调试端口（≈8081）向所有 `valve.steam.gamepadui.barpopup` 页注入前端；克隆 `?` 标签插到其后，在 `#qam-scroll` 里挂自己的 wrapper + Shadow DOM 面板；`fht-qam-*` 独立前缀、幂等重注入、QAM 重绘自动补回，不碰风扇面板。
 - **状态与备份**：面板只调本机 `127.0.0.1:17872` API；守护进程是唯一改文件者。修改 UmeFrame 文件前先“修改并备份原配置”（文件 + SHA-256 清单 → 独立备份目录）；还原/卸载按哈希校验恢复；marker 只在真正改过文件后写。
 - **单手补丁**（用户目录源码重编）：驱动 `driver_fht.cpp` 加 `controllers_with_hands_left/right`、`hand_off_left/right`、`force-hold-role`（强制侧手丢失时保持角色、不闪手柄射线）；tracker `trackerd.cpp` 加 `hand_off_left/right` 并入 `BackendInput::paused`，被禁侧不做 finder/跟踪/输出（CPU/NPU 通用）。补丁见 [`device/patch/README.md`](device/patch/README.md)。
-- **找手加速**：点强制左/右/双手时 daemon 写 `find-events.fifo`，tracker 1.5 秒内对指定侧把查找间隔降到 35 ms（约每帧）、复核 60 ms、取消 half-rate 隔帧并临时忽略“控制器在手暂停”；该侧有手柄位置时优先靠近手柄 0.45 m 内的检测候选（没有手柄就按原顺序）；1.5 s 没确认到手自动续到 4.5 s 上限，确认到手即停。
+- **找手加速**：点强制左/右/双手时 daemon 写 `find-events.fifo`，tracker 1.5 秒内对指定侧把查找间隔降到 35 ms（约每帧）、复核 60 ms、取消 half-rate 隔帧并临时忽略“控制器在手暂停”；该侧有手柄位置时优先靠近手柄 0.45 m 内的检测候选（没有手柄就按原顺序）；1.5 s 没确认到手则放宽为 60 ms 间隔继续找（最多到 4.5 s 上限），确认到手即停。
 - **串流自动挂起/恢复**：Frame 驱动在 PC 串流开始/结束时写 `stream.state` + `stream-events.fifo`；daemon 挂起强制/永久开启（保存快照，驱动键回到手柄优先）并在串流结束后原样恢复；串流期间这两个操作在后端被拒绝。
 - **防卡保护（仅 Frame 事件）**：daemon 启动 + `busctl --user monitor` 收到 Frame 的 `steamvr.service ActiveState → active` 时执行：双永久开启复位；`fast_hands=90` 时调官方 `fast_hands.sh set 60`。不轮询，面板关闭时不读 UmeFrame 文件。
 - **90Hz 门禁**：`fast_hands` 读到 90 时模式类控件（主开关、强制、永久开/关、屏蔽时长）置灰且后端拒绝，切回 60/Off 自动恢复；运行中切 90 不干预。

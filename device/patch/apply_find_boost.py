@@ -15,8 +15,8 @@ that FIFO (blocking read, no polling) and for the window:
     (within 0.45 m) over other candidates; without a controller position the old
     ordering is kept;
   * once the hand is confirmed tracked the boost for that side stops at once;
-    if it is not confirmed after 1.5 s the window is extended once, up to 4.5 s
-    total from the button press, then it expires.
+    if it is not confirmed after 1.5 s the window is extended once (up to 4.5 s
+    total) with the search interval relaxed from 35 ms to 60 ms, then it expires.
 
 Usage:
   python3 apply_find_boost.py /path/to/UmeFrame-main
@@ -60,7 +60,7 @@ HELPER = r'''#include <atomic>
 static std::atomic<uint8_t> qp_boost_mask{0};
 static std::atomic<int64_t> qp_boost_until_ms{0};
 static std::atomic<int64_t> qp_boost_cap_ms{0};
-static std::atomic<uint8_t> qp_previous_paused_unused{0};
+static std::atomic<uint8_t> qp_boost_slow{0};  // 0: 35 ms phase, 1: extended 60 ms phase
 static void qp_find_boost_thread() {
     const char* home = std::getenv("HOME");
     if (!home || !*home) return;
@@ -89,6 +89,7 @@ static void qp_find_boost_thread() {
                 qp_boost_mask.store(static_cast<uint8_t>(m & 3));
                 qp_boost_until_ms.store(now_ms + ms);
                 qp_boost_cap_ms.store(now_ms + ms + 3000);  // not confirmed in 1.5 s -> extend up to 4.5 s
+                qp_boost_slow.store(0);
                 std::fprintf(stderr, "fht-trackerd: find_boost: sides mask %u for %lld ms\n", m & 3, ms);
             }
         }
@@ -114,17 +115,24 @@ def patch_trackerd(text):
         "            {\n"
         "                const int64_t qp_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(\n"
         "                    std::chrono::steady_clock::now().time_since_epoch()).count();\n"
-        "                in.boost = (qp_now_ms < qp_boost_until_ms.load()) ? qp_boost_mask.load() : 0;\n"
-        "                if (!in.boost) {\n"
-        "                    const uint8_t qp_still = qp_boost_mask.load();\n"
-        "                    if (qp_still && qp_now_ms >= qp_boost_until_ms.load() && qp_now_ms < qp_boost_cap_ms.load()) {\n"
-        "                        qp_boost_until_ms.store(qp_boost_cap_ms.load());\n"
-        "                        in.boost = qp_still;\n"
-        "                        std::fprintf(stderr, \"fht-trackerd: find_boost: not confirmed in 1.5 s, extending up to 4.5 s (mask %u)\\n\", qp_still);\n"
+        "                const uint8_t qp_sides = qp_boost_mask.load() & 3;\n"
+        "                in.boost = 0;\n"
+        "                if (qp_sides) {\n"
+        "                    if (qp_now_ms >= qp_boost_cap_ms.load()) {\n"
+        "                        qp_boost_mask.store(0);\n"
+        "                        qp_boost_slow.store(0);\n"
+        "                        std::fprintf(stderr, \"fht-trackerd: find_boost: window expired (mask %u)\\n\", qp_sides);\n"
+        "                    } else {\n"
+        "                        if (qp_now_ms >= qp_boost_until_ms.load() && !qp_boost_slow.load()) {\n"
+        "                            qp_boost_slow.store(1);\n"
+        "                            qp_boost_until_ms.store(qp_boost_cap_ms.load());\n"
+        "                            std::fprintf(stderr, \"fht-trackerd: find_boost: not confirmed in 1.5 s, 60 ms phase until found, up to 4.5 s (mask %u)\\n\", qp_sides);\n"
+        "                        }\n"
+        "                        in.boost = static_cast<uint8_t>(qp_sides | (qp_boost_slow.load() ? 4 : 0));\n"
         "                    }\n"
         "                }\n"
         "                // find the boosted side even if a controller is held in it (pause_when_controllers_active)\n"
-        "                if (in.boost) in.paused = static_cast<uint8_t>(in.paused & ~in.boost);\n"
+        "                if (in.boost) in.paused = static_cast<uint8_t>(in.paused & ~(in.boost & 3));\n"
         "            }\n",
         "boost-input",
     )
@@ -155,6 +163,7 @@ def patch_trackerd(text):
         "                    if ((still & (1 << k)) && o.hands[k].tracked) still = static_cast<uint8_t>(still & ~(1 << k));\n"
         "                if (still != qp_boost_mask.load()) {\n"
         "                    qp_boost_mask.store(still);\n"
+        "                    if (!still) qp_boost_slow.store(0);\n"
         "                    std::fprintf(stderr, \"fht-trackerd: find_boost: hand confirmed, remaining mask %u\\n\", still);\n"
         "                }\n"
         "            }\n"
@@ -189,8 +198,9 @@ def patch_umetrack(text):
         "        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted\n"
         "        // missing side(s) about every camera frame instead of the normal pacing. 35 ms keeps\n"
         "        // worst-case acquisition to ~1 frame + one finder pass; the finder is capped at ~30x/s.\n"
+        "        // After 1.5 s without a confirmed hand (bit 4) the interval relaxes to 60 ms until found, up to 4.5 s.\n"
         "        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;\n"
-        "        if (qp_boost_missing) interval = std::min(interval, 35.0);\n"
+        "        if (qp_boost_missing) interval = std::min(interval, (in.boost & 4) ? 60.0 : 35.0);\n"
         "        const bool qp_boost_due = qp_boost_missing &&\n"
         "            (last_search_ == Clock::time_point{} || since >= interval);\n"
         "        const bool search = free_side && (urgent || qp_boost_due ||\n"
