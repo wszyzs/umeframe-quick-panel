@@ -443,6 +443,7 @@ def default_state() -> dict:
         "updateInfo": None,
         "streaming": False,
         "streamSuspend": None,
+        "findBoost": True,
     }
 
 
@@ -501,6 +502,8 @@ class QuickPanel:
                     st[k] = v if isinstance(v, dict) else None
                 elif k == "streamSuspend":
                     st[k] = v if isinstance(v, dict) else None
+                elif k == "findBoost":
+                    st[k] = bool(v)
         st["lang"] = st["lang"] if st["lang"] in ("en", "zh", "zh-Hant") else "en"
         st["umeLang"] = st["umeLang"] if st["umeLang"] in ("en", "zh", "zh-Hant") else "en"
         st["cooldownMs"] = max(0, min(60000, st["cooldownMs"]))
@@ -1056,6 +1059,7 @@ class QuickPanel:
             "updateInfo": st.get("updateInfo"),
             "streaming": bool(st.get("streaming")),
             "streamSuspend": st.get("streamSuspend"),
+            "findBoost": bool(st.get("findBoost", True)),
             "backupPath": str(self.backup),
         })
         return out
@@ -1158,6 +1162,12 @@ class QuickPanel:
         except Exception as exc:  # noqa: BLE001
             log.debug("find boost fifo not available: %s", exc)
 
+    def act_set_find_boost(self, payload):
+        st = self.state()
+        st["findBoost"] = bool(payload.get("on"))
+        self.save_state()
+        return {}
+
     def act_cancel_force(self, payload=None):
         """End the active Force lockout early (tap the lockout row while it is active)."""
         if not self.state().get("force"):
@@ -1194,7 +1204,7 @@ class QuickPanel:
         self._apply_tracker_keys()
         self.mark()
         mask = {"left": 1, "right": 2, "both": 3}.get(side, 0)
-        if mask:
+        if mask and st.get("findBoost", True):
             self._signal_find_boost(mask, 1500)
         self._force_wake.set()
         return {}

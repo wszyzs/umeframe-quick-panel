@@ -455,6 +455,23 @@ class PanelTest(unittest.TestCase):
         self.assertIn("controllers_with_hands_left = true", self.driver())
         self.assertIn("controllers_with_hands_right = true", self.driver())
 
+
+    def test_find_boost_setting_gates_force_signal(self):
+        self.apply()
+        calls = []
+        self.panel._signal_find_boost = lambda mask, ms=1500: calls.append((mask, ms))
+        self.do("set_cooldown", sec=2)
+        self.assertIs(self.panel.build_state()["findBoost"], True)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self.assertEqual(calls, [(1, 1500)])
+        self.panel._end_force()
+        self.assertTrue(self.do("set_find_boost", on=False)["ok"])
+        self.assertIs(self.panel.build_state()["findBoost"], False)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self.assertEqual(calls, [(1, 1500)])  # no new signal while off
+        self.panel._end_force()
+        self.assertTrue(self.do("set_find_boost", on=True)["ok"])
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()

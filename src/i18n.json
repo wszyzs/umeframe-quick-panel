@@ -87,7 +87,10 @@
     "upToDate": "You are on the latest version of this channel",
     "backupPathLabel": "Backup location: {p}",
     "netError": "Connection to the panel service failed",
-    "cancelLockout": "Controller lockout active · tap to end"
+    "cancelLockout": "Controller lockout active · tap to end",
+    "findBoostLabel": "Find boost (Force buttons)",
+    "findBoostOn": "On: Force searches faster for 1.5 s (extends to 4.5 s if not found)",
+    "findBoostOff": "Off"
   },
   "zh": {
     "docTitle": "摄像头手追 · UmeFrame QAM",
@@ -176,7 +179,10 @@
     "upToDate": "当前渠道已是最新版本",
     "backupPathLabel": "备份位置：{p}",
     "netError": "连接面板服务失败",
-    "cancelLockout": "手柄屏蔽中 · 点击退出"
+    "cancelLockout": "手柄屏蔽中 · 点击退出",
+    "findBoostLabel": "找手加速（强制按钮）",
+    "findBoostOn": "开：强制时加速找手 1.5 秒（未找到延长到 4.5 秒）",
+    "findBoostOff": "关"
   },
   "zh-Hant": {
     "docTitle": "攝影機手部追蹤 · UmeFrame QAM",
@@ -265,6 +271,9 @@
     "upToDate": "目前頻道已是最新版本",
     "backupPathLabel": "備份位置：{p}",
     "netError": "連線至面板服務失敗",
-    "cancelLockout": "手柄禁止中 · 點擊退出"
+    "cancelLockout": "手柄禁止中 · 點擊退出",
+    "findBoostLabel": "找手加速（強制按鈕）",
+    "findBoostOn": "開：強制時加速找手 1.5 秒（未找到延長到 4.5 秒）",
+    "findBoostOff": "關"
   }
 }

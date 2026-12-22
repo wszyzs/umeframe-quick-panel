@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-8';
+  var QP_VERSION = '0.2.1-9';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -232,6 +232,13 @@
     if (el.cooldownUp) el.cooldownUp.disabled = !can || hz90;
     if (el.cooldownDown) el.cooldownDown.disabled = !can || hz90;
     el.protectionSwitch.disabled = !can;
+    if (el.findBoostSwitch) {
+      el.findBoostSwitch.disabled = !can;
+      var fbOn = srv.findBoost !== false;
+      el.findBoostSwitch.classList.toggle('on', fbOn);
+      el.findBoostSwitch.setAttribute('aria-checked', String(fbOn));
+      if (el.findBoostStatus) el.findBoostStatus.textContent = fbOn ? t('findBoostOn') : t('findBoostOff');
+    }
     var secs = Math.round((srv.cooldownMs || 0) / 1000);
     el.cooldownRange.value = String(Math.min(10, secs));
     if (shadow.activeElement !== el.cooldownInput) el.cooldownInput.value = String(secs);
@@ -370,7 +377,8 @@
       language: $('language'), languageSyncBtn: $('languageSyncBtn'), applyBtn: $('applyBtn'),
       backupWarning: $('backupWarning'), restoreBtn: $('restoreBtn'),
       cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'), cooldownUp: $('cooldownUp'), cooldownDown: $('cooldownDown'),
-      protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'), doneBtn: $('doneBtn'),
+      protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'),
+      findBoostSwitch: $('findBoostSwitch'), findBoostStatus: $('findBoostStatus'), doneBtn: $('doneBtn'),
       riskBackdrop: $('riskBackdrop'), riskClose: $('riskClose'), riskCancel: $('riskCancel'),
       riskConfirm: $('riskConfirm'), riskCount: $('riskCount'), riskCountdown: $('riskCountdown'),
       bothOffBackdrop: $('bothOffBackdrop'), bothOffClose: $('bothOffClose'), bothOffOk: $('bothOffOk'),
@@ -622,6 +630,10 @@
         if (ui.riskRemaining <= 0) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
       }, 1000);
     }
+    if (el.findBoostSwitch) el.findBoostSwitch.addEventListener('click', function () {
+      if (!srv || !canModify()) return;
+      act('set_find_boost', { on: !(srv.findBoost !== false) });
+    });
     el.protectionSwitch.addEventListener('click', function () {
       if (!srv || !canModify()) return;
       if (srv.protectionDisabled) {

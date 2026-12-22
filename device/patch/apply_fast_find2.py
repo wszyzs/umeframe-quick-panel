@@ -9,9 +9,9 @@
    (verify_detector_seeds), bypass the rejected-spot memory for the boosted side, and a
    detector/landmark seed for the boosted side starts as tracked instead of waiting for
    the hidden guess confirmation (saves 2-3 frames; may briefly show a false hand).
-3. All search cameras in one batch: during the boost window the finder takes every
-   search camera with a fresh frame (no cadence skip, no lower/upper alternation) in one
-   MetaDetector::find_multi call.
+3. Lower threshold + parallel palm detector: during the first 1.5 s phase the Meta
+   detector threshold is relaxed (0.7x) and the cheap MediaPipe palm detector runs on
+   one rotating search camera, in parallel with Meta's detector.
 4. Camera-set alignment diagnostics: a partial set closes because the upper cameras run
    at half the scene rate (predicted rhythm) is normal; only expired waits warn now.
 
@@ -67,23 +67,34 @@ def apply(root):
 
     p = root / "src/backends/mediapipe/mediapipe_backend.cpp"
     t = p.read_text(encoding="utf-8")
-    t = rep(t, '''        auto eligible = [&](size_t k) {
-            const Cam& cam = *cams_[k];
-            return imgs[k].data && cam.search && cam.cadence.due(cam.tracks[0].active + cam.tracks[1].active, 1);
-        };
-''', '''        const bool qp_boost = (in.boost & 3) != 0;
-        const bool qp_all_cams = qp_boost && (++qp_boost_tick_ % 3 == 0);  // all cameras every 3rd boosted search (load balance)
-        auto eligible = [&](size_t k) {
-            const Cam& cam = *cams_[k];
-            if (!imgs[k].data || !cam.search) return false;
-            // UmeFrame Quick Panel find boost: every search camera with a fresh frame takes part, no cadence skip
-            if (qp_boost) return true;
-            return cam.cadence.due(cam.tracks[0].active + cam.tracks[1].active, 1);
-        };
-''', "mediapipe-eligible")
-    t = rep(t, "                if (!eligible(k) || !cam.meta || upper(cam) != side_pass) continue;\n",
-            "                if (!eligible(k) || !cam.meta) continue;\n                if (!qp_all_cams && upper(cam) != side_pass) continue;  // Quick Panel find boost: all search cameras every 3rd search\n",
-            "mediapipe-all-cam-batch")
+    old_proc = "    BackendOutput process(const BackendInput& in) override {\n"
+    t = rep(t, old_proc, old_proc + "        boost_ = in.boost;\n", "mediapipe-boost-set")
+    old = ("        auto eligible = [&](size_t k) {\n"
+           "            const Cam& cam = *cams_[k];\n"
+           "            return imgs[k].data && cam.search && cam.cadence.due(cam.tracks[0].active + cam.tracks[1].active, 1);\n"
+           "        };\n")
+    new = old + ("        qp_palm_index_ = -1;\n"
+                 "        if ((in.boost & 3) && !(in.boost & 4)) {\n"
+                 "            for (size_t k = 0; k < cams_.size(); ++k)\n"
+                 "                if (eligible(k)) { qp_palm_index_ = cams_[k]->index; break; }\n"
+                 "        }\n")
+    t = rep(t, old, new, "mediapipe-palm-camera")
+    t = rep(t, "                auto res = det.find_multi(views, min_meta_);", "                auto res = det.find_multi(views, qp_min_score());", "mediapipe-batch-threshold")
+    t = rep(t, "                    cam.batch_finds = cam.meta->find(img, cam.feed, min_meta_);", "                    cam.batch_finds = cam.meta->find(img, cam.feed, qp_min_score());", "mediapipe-single-threshold")
+    t = rep(t, "            if (!cam.meta || !meta_only_) {\n                for (const Palm& p : cam.models.detect_palms(img, cam.turn, min_palm_)) finds.push_back(rect_from_palm(p));\n",
+            "            if (cam.index == qp_palm_index_ || !cam.meta || !meta_only_) {\n                for (const Palm& p : cam.models.detect_palms(img, cam.turn, min_palm_)) finds.push_back(rect_from_palm(p));\n",
+            "mediapipe-palm-parallel")
+    old = "private:\n    // A hand found in 3D: start following it in cameras that see it but don't follow it yet (no detector needed).\n"
+    new = ("private:\n"
+           "    float qp_min_score() const {\n"
+           "        if ((boost_ & 3) && !(boost_ & 4)) return std::max(0.3f, min_meta_ * 0.7f);\n"
+           "        return min_meta_;\n"
+           "    }\n"
+           "    // A hand found in 3D: start following it in cameras that see it but don't follow it yet (no detector needed).\n")
+    t = rep(t, old, new, "mediapipe-min-score")
+    t = rep(t, "    bool meta_batch_ = true;\n",
+            "    bool meta_batch_ = true;\n    uint8_t boost_ = 0;  // Quick Panel find boost mask\n    int qp_palm_index_ = -1;\n",
+            "mediapipe-members")
     p.write_text(t, encoding="utf-8", newline="\n")
 
     p = root / "src/daemon/trackerd.cpp"
