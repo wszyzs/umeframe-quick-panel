@@ -340,3 +340,7 @@ node --check device/fht_qam.js
 ```
 
 安全边界：只读写用户目录（`~/.config/frame-hand-tracking`、`~/.local/share/frame-hand-tracking`、`~/.config/fht-qam`、`~/.local/share/umeframe-quick-panel*`）与用户级 systemd；不碰 `/opt/steamvr`、`/etc`；驱动/tracker 补丁作用于用户自己的 UmeFrame 源码副本；不修改 UmeFrame 程序本体（语言同步按交接文档替换用户语言资产，且都在备份里可还原）。
+
+## 鸣谢
+
+- 本项目全程由 **大肥鱼** 构建。

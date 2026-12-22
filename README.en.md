@@ -156,3 +156,7 @@ node --check device/fht_qam.js
 ```
 
 Safety boundary: reads/writes only user directories (`~/.config/frame-hand-tracking`, `~/.local/share/frame-hand-tracking`, `~/.config/fht-qam`, `~/.local/share/umeframe-quick-panel*`) and the user systemd instance; no `/opt/steamvr`, `/etc` or root; driver/tracker patches apply to the user's own UmeFrame source copy; UmeFrame program files themselves are not patched by the panel (language sync replaces user language assets per the handoff, and those are backed up/restorable).
+
+## Credits
+
+- This project was built entirely by **大肥鱼** (Dafeiyu).
