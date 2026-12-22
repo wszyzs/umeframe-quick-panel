@@ -198,6 +198,17 @@ def main():
         SR = "document.getElementById('fht-qam-root').shadowRoot"
         wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 8, "first-run settings")
         print("ok: first run opens settings")
+        # no-backup gate: every UmeFrame-modifying control disabled, only gear/language/open/backup allowed
+        import json as _json
+        gm = cdp.ev("(function(){var s=" + SR + ";var ids=['masterSwitch','forceBothBtn','permLeft','permRight','permOnLeft','permOnRight','cooldownRange','cooldownInput','cooldownUp','cooldownDown','protectionSwitch','restoreBtn','updateBtn','uninstallBtn'];var out={};ids.forEach(function(i){out[i]=s.getElementById(i).disabled;});out.gearBtn=s.getElementById('gearBtn').disabled;out.langBtn=s.getElementById('languageBtn').disabled;out.open=s.getElementById('openUmeFrameBtn').disabled;out.apply=s.getElementById('applyBtn').disabled;return JSON.stringify(out);})()")
+        g = _json.loads(gm)
+        for k in ('masterSwitch', 'forceBothBtn', 'permLeft', 'permRight', 'permOnLeft', 'permOnRight',
+                  'cooldownRange', 'cooldownInput', 'cooldownUp', 'cooldownDown',
+                  'protectionSwitch', 'restoreBtn', 'updateBtn', 'uninstallBtn'):
+            assert g[k] is True, ("should be disabled without backup", k, g)
+        for k in ('gearBtn', 'langBtn', 'open', 'apply'):
+            assert g[k] is False, ("should stay enabled without backup", k, g)
+        print("ok: no-backup gate disables all UmeFrame-modifying controls")
         # the settings modal (incl. the Modify and Back Up button at its top) must fit inside the QAM pane
         rects = cdp.ev("(function(){var sr=" + SR + ";var a=sr.getElementById('applyBtn').getBoundingClientRect();var m=sr.getElementById('settingsBackdrop').querySelector('.modal').getBoundingClientRect();return JSON.stringify({a:[a.top,a.bottom],m:[m.top,m.bottom],vh:innerHeight});})()")
         import json as _json
@@ -209,6 +220,10 @@ def main():
         cdp.ev(SR + ".getElementById('applyBtn').click()")
         wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.backupExists)" % DAEMON_PORT), 8, "backup applied")
         print("ok: Modify and Back Up works")
+        wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 8, "unlocked after backup")
+        assert cdp.ev(SR + ".getElementById('forceBothBtn').disabled") is False
+        assert cdp.ev(SR + ".getElementById('protectionSwitch').disabled") is False
+        print("ok: controls unlock after backup")
 
         # 4) close settings, toggle master off
         cdp.ev(SR + ".getElementById('doneBtn').click()")

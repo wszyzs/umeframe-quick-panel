@@ -177,6 +177,9 @@ Beta 预发布 <https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.2
 并自动重启服务，`/api/state.version` 变为 `0.2.1-beta.1`；切回 Stable 后因已装版本更高显示“已是最新”，不降级。
 设备当前无外网 DNS（仅 10.35.78.0/24 AP 网段），默认走 GitHub API 的检查会报名称解析失败；联网后或配置 LAN feed 即可。
 
+
+**性能约定**：面板打开时前端每 1.2 秒请求一次 `/api/state`（此时读 `fast_hands`、配置等小文件）；面板关闭后守护进程不读 UmeFrame 文件、不轮询 `systemctl`；唯一的后台定时器只比较内存里的强制到期时间戳，强制创建/结束时立即唤醒。运行中把 UmeFrame 切到 90Hz 就随它去——不会自动干预，只有下次重启才由防卡保护把 90 降回 60；面板打开期间检测到 90Hz 会把模式类控件置灰并拒绝后端操作，切回 60/Off 自动恢复。
+
 ## 目录
 
 ```text
@@ -260,7 +263,7 @@ sh install.sh
 ### 6. 版本与重启
 
 - 启动时读 UmeFrame 版本（`VERSION` 等候选文件或环境变量 `FHT_QAM_UME_VERSION`）；兼容规则：`^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$`，官方 `v1.2.0` 与 NPU 分叉 `1.2.0+cdsp_hmx.6d7162` / `v1.2.0-cdsp_hmx.6d7162-qp1` 等 1.2.0+后缀都算兼容；读不到按未知→兼容；不兼容时弹窗可强制启用，可勾选永久忽略（每次重启未勾选都会弹）。
-- 防卡保护开启时在两种时机执行：① 守护进程启动；② 运行期间每 2 秒比较 `systemctl --user show steamvr.service -p ActiveEnterTimestampMonotonic`，发现 **SteamVR 重启（新会话）** 时再执行一次（因为守护进程不再随图形会话停止）。内容：左右永久开启同时开着 → 两个都关；`fast_hands` 为 90 → 调官方 `fast_hands.sh set 60` 并写 `umeframeHz = 60`；并弹出提示。
+- 防卡保护开启时在两种时机执行，**都是事件驱动、不做定时轮询**：① 守护进程启动（开机/服务重启）；② 常驻的 `busctl --user monitor org.freedesktop.systemd1` 收到 `steamvr_2eservice` 的 `ActiveState → active` 信号（SteamVR 重启、新会话）时执行一次。无兜底轮询；`busctl` 不存在时只有启动检查。内容：左右永久开启同时开着 → 两个都关；`fast_hands` 为 90 → 调官方 `fast_hands.sh set 60` 并写 `umeframeHz = 60`；并弹出提示。
 - 主开关、强制模式/进度、待确认侧、弹窗不持久化；其余按交接文档持久化到 `~/.config/fht-qam/state.json`。
 
 ### 7. 备份 / 还原 / 残留处理

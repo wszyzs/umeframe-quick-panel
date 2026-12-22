@@ -276,65 +276,89 @@ class PanelTest(unittest.TestCase):
         write(fh, "60")
         self.assertTrue(self.do("set_master", on=False)["ok"])
         self.assertTrue(self.do("set_cooldown", sec=5)["ok"])
-
-    def test_force_ends_when_fast_hands_goes_90(self):
-        self.apply()
-        fh = self.home / ".config/frame-hand-tracking/fast_hands"
-        write(fh, "60")
-        self.do("set_cooldown", sec=30)
-        r = self.do("force", side="both")
-        self.assertTrue(r["ok"], r)
-        self.assertIsNotNone(self.panel.state()["force"])
+        # 90 -> off / missing file must clear the gating state too (not stay 90)
         write(fh, "90")
-        stop = threading.Event()
-        th = threading.Thread(target=self.panel.scheduler, args=(stop,), daemon=True)
-        th.start()
-        try:
-            end = time.time() + 3
-            while time.time() < end and self.panel.state()["force"] is not None:
-                time.sleep(0.1)
-            self.assertIsNone(self.panel.state()["force"])
-        finally:
-            stop.set()
-            th.join(timeout=2)
+        self.assertEqual(self.panel.build_state()["umeframeHz"], 90)
+        write(fh, "off")
+        self.assertEqual(self.panel.build_state()["umeframeHz"], 60)
+        write(fh, "90")
+        fh.unlink()
+        st = self.panel.build_state()
+        self.assertEqual(st["umeframeHz"], 60)
+        self.assertTrue(self.do("set_master", on=True)["ok"])
 
-    def test_steamvr_restart_triggers_protection(self):
-        """Daemon stays alive across SteamVR restarts; a new session stamp must apply protection."""
+    def test_steamvr_bus_signal_triggers_protection(self):
+        """SteamVR start is detected from the systemd user bus signal (no polling)."""
+        self.assertTrue(fht_qamd.is_bus_message_start("‣ Type=signal  Endian=l"))
+        self.assertTrue(fht_qamd.is_bus_message_start("# Type=signal  Endian=l"))
+        self.assertFalse(fht_qamd.is_bus_message_start("  Sender=:1.1  Path=/x"))
+        blk = """‣ Type=signal  Endian=l  Flags=1  Version=1 Cookie=-1  Timestamp="x"
+  Sender=:1.1  Path=/org/freedesktop/systemd1/unit/steamvr_2eservice  Interface=org.freedesktop.DBus.Properties  Member=PropertiesChanged
+  MESSAGE "sa{sv}as" {
+          STRING "org.freedesktop.systemd1.Unit";
+          ARRAY "{sv}" {
+                  DICT_ENTRY "sv" {
+                          STRING "ActiveState";
+                          VARIANT "s" {
+                                  STRING "active";
+                          };
+                  };
+          };
+  };"""
+        self.assertTrue(fht_qamd.steamvr_active_signal(blk))
+        self.assertFalse(fht_qamd.steamvr_active_signal(blk.replace('"active"', '"inactive"')))
+        self.assertFalse(fht_qamd.steamvr_active_signal(blk.replace("steamvr_2eservice", "other_2eservice")))
+        self.assertFalse(fht_qamd.steamvr_active_signal(blk.replace("PropertiesChanged", "UnitNew")))
+
         self.apply()
         self.do("set_perm_on", side="left", on=True)
         self.do("set_perm_on", side="right", on=True)
         write(self.home / ".config/frame-hand-tracking/fast_hands", "90")
         calls = []
         self.panel._set_fast_hands = lambda rate: calls.append(rate) or True
-        stamps = iter(["100", "100", "200"])
-        self.panel._steamvr_stamp = lambda: next(stamps, "200")
-        self.panel._steamvr_seen = None
-        self.assertFalse(self.panel.check_steamvr_restart())   # first sample: baseline
-        self.assertFalse(self.panel.check_steamvr_restart())   # same session
-        self.assertTrue(self.panel.state()["permanentEnableLeft"])
-        self.assertTrue(self.panel.check_steamvr_restart())    # new session -> protection
-        time.sleep(0.2)  # fast_hands.sh runs on a helper thread
+        w = fht_qamd.SteamVRWatcher(self.panel, threading.Event())
+        w._block(blk.splitlines())
+        time.sleep(0.2)
         st = self.panel.build_state()
         self.assertFalse(st["permanentEnableLeft"])
         self.assertFalse(st["permanentEnableRight"])
         self.assertEqual(calls, [60])
         self.assertTrue(st["restartNotice"])
 
-        # protection disabled: a restart must leave everything alone
+        # protection disabled: SteamVR becoming active must leave everything alone
         write(self.home / ".config/frame-hand-tracking/fast_hands", "60")
         self.do("set_perm_on", side="left", on=True)
         self.do("set_perm_on", side="right", on=True)
         write(self.home / ".config/frame-hand-tracking/fast_hands", "90")
         self.do("set_protection", disabled=True)
         calls.clear()
-        stamps = iter(["300"])
-        self.panel._steamvr_stamp = lambda: next(stamps, "300")
-        self.assertFalse(self.panel.check_steamvr_restart())
+        w._last_trigger = 0.0
+        w._block(blk.splitlines())
         time.sleep(0.2)
         st = self.panel.build_state()
         self.assertTrue(st["permanentEnableLeft"])
         self.assertTrue(st["permanentEnableRight"])
         self.assertEqual(calls, [])
+
+    def test_force_not_cancelled_by_90hz_switch(self):
+        """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
+        self.apply()
+        fh = self.home / ".config/frame-hand-tracking/fast_hands"
+        write(fh, "60")
+        self.do("set_cooldown", sec=30)
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"], r)
+        write(fh, "90")
+        stop = threading.Event()
+        th = threading.Thread(target=self.panel.scheduler, args=(stop,), daemon=True)
+        th.start()
+        try:
+            time.sleep(1.2)
+            self.assertIsNotNone(self.panel.state()["force"])  # scheduler does not read fast_hands
+        finally:
+            stop.set()
+            th.join(timeout=2)
+        self.panel._end_force()
 
     def test_residual_and_damaged(self):
         self.apply()

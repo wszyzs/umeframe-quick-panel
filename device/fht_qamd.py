@@ -467,7 +467,6 @@ class QuickPanel:
         self._state = None
         self._service_cache = (0.0, "stopped")
         self._force_wake = threading.Event()
-        self._steamvr_seen = None
 
     # ---------------- persistence
     def load_state(self) -> dict:
@@ -979,8 +978,10 @@ class QuickPanel:
         ume_lang = self.detect_ume_lang()
         st["umeLang"] = ume_lang
         hz = self.detect_hz()
-        if hz:
-            st["umeframeHz"] = hz
+        # 90 is the only gating mode. If fast_hands is "off"/missing (detect_hz -> 0)
+        # a previously stored 90 must be cleared, otherwise the panel would stay
+        # greyed out after the user switches UmeFrame back to Off.
+        st["umeframeHz"] = hz if hz else 60
         conf = parse_conf(self._read_text(".config/frame-hand-tracking/handtracking.conf"))
         backbone = conf.get("umetrack_backbone", "ncnn_int8")
         backend_map = {
@@ -1500,7 +1501,6 @@ class QuickPanel:
                     st["force"] = None
                 self._apply_side_keys()
             self.save_state()
-            self._steamvr_seen = self._steamvr_stamp() or None
 
     def apply_restart_protection(self, async_fh=False):
         """Anti-stuck protection for 'after a SteamVR / Steam / device restart'.
@@ -1536,31 +1536,6 @@ class QuickPanel:
                 log.info("anti-stuck protection applied on restart")
             return changed
 
-    def _steamvr_stamp(self):
-        """Monotonic timestamp of the current SteamVR session (changes on restart)."""
-        if os.environ.get("FHT_QAM_NO_SYSTEMCTL") == "1":
-            return ""
-        rc, out, _ = self._run(["systemctl", "--user", "show", "steamvr.service",
-                                "-p", "ActiveEnterTimestampMonotonic", "--value"], timeout=5)
-        return out.strip() if rc == 0 else ""
-
-    def check_steamvr_restart(self):
-        """Watch for SteamVR restarts while the daemon keeps running."""
-        try:
-            stamp = self._steamvr_stamp()
-        except Exception:
-            stamp = ""
-        if not stamp:
-            return False
-        if self._steamvr_seen is None:
-            self._steamvr_seen = stamp
-            return False
-        if stamp != self._steamvr_seen:
-            self._steamvr_seen = stamp
-            log.info("SteamVR session restarted (monotonic=%s); anti-stuck protection check", stamp)
-            return self.apply_restart_protection(async_fh=True)
-        return False
-
     def _set_fast_hands(self, rate: int) -> bool:
         script = self.ume_share / "bin" / "fast_hands.sh"
         if not script.is_file():
@@ -1573,7 +1548,6 @@ class QuickPanel:
 
     # ---------------- scheduler thread
     def scheduler(self, stop_event: threading.Event):
-        last_vr_check = time.monotonic()
         while not stop_event.is_set():
             st = self.state()
             f = st.get("force")
@@ -1582,24 +1556,97 @@ class QuickPanel:
                     f2 = self.state().get("force")
                     if f2 and f2["endsAt"] <= int(time.time() * 1000):
                         self._end_force()
-            elif f and self.detect_hz() == 90:
-                with self._lock:
-                    if self.state().get("force"):
-                        log.info("Fast hands 90Hz detected: ending active force")
-                        self._end_force()
-            nowm = time.monotonic()
-            if nowm - last_vr_check >= 2.0:
-                last_vr_check = nowm
-                try:
-                    self.check_steamvr_restart()
-                except Exception as exc:  # noqa: BLE001
-                    log.debug("steamvr restart check failed: %s", exc)
-            self._force_wake.wait(0.25)
+            # Only in-memory timestamp comparison here; no file/systemctl polling.
+            # Force creation/expiry wakes this immediately, otherwise idle 2 s.
+            self._force_wake.wait(0.25 if f else 2.0)
             self._force_wake.clear()
 
 
 def shquote(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+def steamvr_active_signal(block: str) -> bool:
+    """True for a busctl-monitor block saying steamvr.service became ActiveState=active."""
+    return ("steamvr_2eservice" in block and "Member=PropertiesChanged" in block
+            and 'STRING "ActiveState"' in block and 'STRING "active"' in block)
+
+
+def is_bus_message_start(line: str) -> bool:
+    """busctl prints each message with a leading '‣' (U+2023); accept '#'/'Type=' too."""
+    s = (line or "").lstrip()
+    if s[:1] in ("\u2023", "#"):
+        s = s[1:].lstrip()
+    return s.startswith("Type=")
+
+
+class SteamVRWatcher(threading.Thread):
+    """Zero-polling SteamVR start/restart detector: listens on the systemd user bus.
+
+    `busctl --user monitor org.freedesktop.systemd1` blocks on the bus and only
+    wakes on messages; when steamvr.service becomes ActiveState=active, the
+    anti-stuck protection runs once (the same check as at daemon start).
+    No fallback polling: if busctl is missing the startup check still applies.
+    """
+
+    def __init__(self, panel, stop_event):
+        super().__init__(daemon=True, name="fht-qam-vr-watch")
+        self.panel = panel
+        self.stop_event = stop_event
+        self.proc = None
+        self._last_trigger = 0.0
+
+    def run(self):
+        if os.environ.get("FHT_QAM_NO_SYSTEMCTL") == "1":
+            return
+        while not self.stop_event.is_set():
+            try:
+                self.proc = subprocess.Popen(
+                    ["busctl", "--user", "monitor", "org.freedesktop.systemd1"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                    text=True, bufsize=1, env=self.panel._user_env())
+            except FileNotFoundError:
+                log.info("busctl not found; SteamVR restart events disabled (startup protection still applies)")
+                return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("cannot start busctl monitor: %s", exc)
+                self.stop_event.wait(5)
+                continue
+            buf = []
+            try:
+                for line in self.proc.stdout:
+                    if self.stop_event.is_set():
+                        break
+                    if is_bus_message_start(line):
+                        if buf:
+                            self._block(buf)
+                        buf = []
+                    buf.append(line.rstrip("\n"))
+                if buf and not self.stop_event.is_set():
+                    self._block(buf)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("busctl monitor read failed: %s", exc)
+            finally:
+                try:
+                    self.proc.terminate()
+                except Exception:
+                    pass
+                self.proc = None
+            if not self.stop_event.is_set():
+                self.stop_event.wait(1.0)  # busctl exited (e.g. dbus restart): respawn
+
+    def _block(self, lines):
+        try:
+            if not steamvr_active_signal("\n".join(lines)):
+                return
+            now = time.monotonic()
+            if now - self._last_trigger < 2.0:
+                return  # systemd emits several PropertiesChanged while a unit starts
+            self._last_trigger = now
+            log.info("SteamVR became active (systemd user bus signal); anti-stuck protection check")
+            self.panel.apply_restart_protection(async_fh=True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("protection on SteamVR start failed: %s", exc)
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -1703,6 +1750,7 @@ def main(argv=None):
 
     panel.on_start()
 
+    SteamVRWatcher(panel, stop_event).start()
     sched = threading.Thread(target=panel.scheduler, args=(stop_event,), daemon=True, name="fht-qam-sched")
     sched.start()
 

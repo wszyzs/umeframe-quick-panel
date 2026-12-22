@@ -79,7 +79,7 @@ The panel is laid out for a 540 px-wide QAM pane and uniformly scaled to the rea
 
 - UmeFrame version is read from `FHT_QAM_UME_VERSION` or candidate `VERSION` files (`~/.local/share/frame-hand-tracking[/share/frame-hand-tracking|/src]/VERSION`, `~/UmeFrame-NPU-Temp/VERSION`, `~/UmeFrame-latest-NPU-ready/VERSION`, `~/UmeFrame/VERSION`, …). If none is found it is `unknown` and treated as compatible.
 - Compatible regex: `^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$` — the official bundle `v1.2.0` and the NPU fork's `1.2.0+cdsp_hmx.6d7162` / `v1.2.0-cdsp_hmx.6d7162-qp1` (any 1.2.0 + suffix, NPU enabled) are accepted. Anything else shows the incompatible-version dialog (force-enable or permanently ignore; appears on every restart unless ignored).
-- With anti-stuck protection on, the checks run ① at daemon start and ② whenever a new SteamVR session is detected while the daemon keeps running (it compares `systemctl --user show steamvr.service -p ActiveEnterTimestampMonotonic` every 2 s): both permanent-enable on → both off; `fast_hands` = 90 → `fast_hands.sh set 60`; toast notice.
+- With anti-stuck protection on, the checks are event-driven (no polling): ① at daemon start (boot / service restart); ② when the resident `busctl --user monitor org.freedesktop.systemd1` sees `steamvr_2eservice` `ActiveState → active` (SteamVR restart / new session). No fallback polling; if `busctl` is absent only the startup check runs. Action: both permanent-enable on → both off; `fast_hands` = 90 → `fast_hands.sh set 60`; toast notice.
 
 ## Backup / restore / residual states
 
@@ -125,6 +125,9 @@ UmeFrame officially has only the global `controllers_with_hands` key and no per-
 | `~/.config/frame-hand-tracking/handtracking.conf`, `driver.txt`, `fast_hands` | UmeFrame user config that may be modified (all backed up) |
 | `~/.local/share/frame-hand-tracking/bin/fht_settings`, `share/fht_settings/settings.rml`, `fonts/simhei.ttf` | language assets replaced by language sync (backed up) |
 | `~/.local/share/frame-hand-tracking/backup-driver-before-*` | driver binary backups before patch/role-hold changes |
+
+
+**Performance**: while the panel is open the front end asks for `/api/state` every 1.2 s (that is when UmeFrame files such as `fast_hands` are read). With the panel closed the daemon reads no UmeFrame files and spawns no `systemctl`; its only timer compares the in-memory force deadline. Switching UmeFrame to 90Hz mid-session is left alone — nothing intervenes until the next restart. While the panel is open, 90Hz greys out the mode controls (enforced in the backend too) and switching back to 60/Off restores them automatically.
 
 ## Diagnostics / troubleshooting
 
