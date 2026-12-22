@@ -958,6 +958,11 @@ class QuickPanel:
         st = self.state()
         return bool(st["modifiedApplied"] and st["backupExists"] and self.manifest_valid())
 
+    def _reject_in_90hz(self):
+        """Fast hands 90Hz: controllers are not tracked; hand-tracking mode controls are disabled."""
+        if self.detect_hz() == 90:
+            raise ActionError("UmeFrame Fast hands is set to 90Hz: hand-tracking mode controls are disabled")
+
     def _require_modify(self):
         if not self.ume_installed():
             raise ActionError("UmeFrame is not installed")
@@ -1079,6 +1084,7 @@ class QuickPanel:
 
     def act_set_master(self, payload):
         self._require_modify()
+        self._reject_in_90hz()
         on = bool(payload.get("on"))
         st = self.state()
         p = self.ume_cfg / "handtracking.conf"
@@ -1102,6 +1108,7 @@ class QuickPanel:
 
     def act_force(self, payload):
         self._require_modify()
+        self._reject_in_90hz()
         st = self.state()
         side = payload.get("side")
         if side not in ("left", "right", "both"):
@@ -1129,6 +1136,7 @@ class QuickPanel:
 
     def act_set_perm_off(self, payload):
         self._require_modify()
+        self._reject_in_90hz()
         st = self.state()
         side = payload.get("side")
         on = bool(payload.get("on"))
@@ -1157,6 +1165,7 @@ class QuickPanel:
 
     def act_set_perm_on(self, payload):
         self._require_modify()
+        self._reject_in_90hz()
         st = self.state()
         side = payload.get("side")
         on = bool(payload.get("on"))
@@ -1178,6 +1187,7 @@ class QuickPanel:
 
     def act_set_cooldown(self, payload):
         self._require_modify()
+        self._reject_in_90hz()
         try:
             sec = int(payload.get("sec"))
         except Exception:
@@ -1571,6 +1581,11 @@ class QuickPanel:
                 with self._lock:
                     f2 = self.state().get("force")
                     if f2 and f2["endsAt"] <= int(time.time() * 1000):
+                        self._end_force()
+            elif f and self.detect_hz() == 90:
+                with self._lock:
+                    if self.state().get("force"):
+                        log.info("Fast hands 90Hz detected: ending active force")
                         self._end_force()
             nowm = time.monotonic()
             if nowm - last_vr_check >= 2.0:

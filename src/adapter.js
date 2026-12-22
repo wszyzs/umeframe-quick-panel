@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-2';
+  var QP_VERSION = '0.2.1-3';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -112,6 +112,7 @@
     el.gearBtn.title = t('settings');
 
     var can = canModify();
+    var hz90 = srv.umeframeHz === 90;
     var installed = srv.umeInstalled !== false;
     /* "UmeFrame is not installed" banner (created once, shown above the title block) */
     var noUme = shadow.getElementById('noUmeWarning');
@@ -127,13 +128,13 @@
     el.applyBtn.disabled = !installed;
     el.applyBtn.classList.toggle('needs-backup', !srv.modifiedApplied);
     el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed);
-    el.masterSwitch.disabled = !can;
+    el.masterSwitch.disabled = !can || hz90;
     el.masterSwitch.classList.toggle('on', !!srv.master);
     el.masterSwitch.setAttribute('aria-checked', String(!!srv.master));
 
     var perHand = !!srv.perHand;
-    el.permLeft.disabled = !can || !perHand;
-    el.permRight.disabled = !can || !perHand;
+    el.permLeft.disabled = !can || !perHand || hz90;
+    el.permRight.disabled = !can || !perHand || hz90;
     el.permLeft.classList.toggle('on', !!srv.permanentOffLeft);
     el.permRight.classList.toggle('on', !!srv.permanentOffRight);
     el.permLeft.setAttribute('aria-checked', String(!!srv.permanentOffLeft));
@@ -143,8 +144,8 @@
     el.permOnRight.classList.toggle('on', !!srv.permanentEnableRight);
     el.permOnLeft.classList.toggle('armed', ui.armedEnableSide === 'left');
     el.permOnRight.classList.toggle('armed', ui.armedEnableSide === 'right');
-    el.permOnLeft.disabled = !can || !perHand || !srv.master;
-    el.permOnRight.disabled = !can || !perHand || !srv.master;
+    el.permOnLeft.disabled = !can || !perHand || !srv.master || hz90;
+    el.permOnRight.disabled = !can || !perHand || !srv.master || hz90;
     el.permOnLeft.setAttribute('aria-checked', String(!!srv.permanentEnableLeft));
     el.permOnRight.setAttribute('aria-checked', String(!!srv.permanentEnableRight));
 
@@ -154,7 +155,7 @@
       var side = btn.getAttribute('data-force');
       var act = shielding && srv.force && srv.force.mode === side;
       btn.classList.toggle('active', act);
-      var blocked = !can || !srv.master || shielding ||
+      var blocked = !can || !srv.master || shielding || hz90 ||
         (side === 'left' && (srv.permanentOffLeft || !perHand)) ||
         (side === 'right' && (srv.permanentOffRight || !perHand)) ||
         (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight));
@@ -199,8 +200,10 @@
     el.restoreBtn.disabled = !can;
     el.updateBtn.disabled = !can;
     el.uninstallBtn.disabled = !srv.backupExists;
-    el.cooldownRange.disabled = !can;
-    el.cooldownInput.disabled = !can;
+    el.cooldownRange.disabled = !can || hz90;
+    el.cooldownInput.disabled = !can || hz90;
+    if (el.cooldownUp) el.cooldownUp.disabled = !can || hz90;
+    if (el.cooldownDown) el.cooldownDown.disabled = !can || hz90;
     el.protectionSwitch.disabled = !can;
     var secs = Math.round((srv.cooldownMs || 0) / 1000);
     el.cooldownRange.value = String(Math.min(10, secs));
@@ -257,6 +260,7 @@
   function resetArmed() { ui.armedEnableSide = null; }
   function forceBlockedReason(side) {
     if (!requireApplied()) return true;
+    if (srv && srv.umeframeHz === 90) return true;
     if (!srv.master) { toast(t('masterOffToast')); return true; }
     if (side === 'left' && srv.permanentOffLeft) { toast(t('sideDisabled')); return true; }
     if (side === 'right' && srv.permanentOffRight) { toast(t('sideDisabled')); return true; }
@@ -287,7 +291,7 @@
       '.panel-head{padding:22px 26px 8px}' +
       '.title{font-size:34px}' +
       '.subtitle{font-size:18px;margin-top:6px}' +
-      '.scroll{padding:8px 26px 30px}' +
+      '.scroll{padding:8px 26px 96px}' +
       '.row-label{font-size:20px}' +
       '.section{font-size:20px;margin:20px 0 8px}' +
       '.force-btn{font-size:20px;min-height:56px}' +
@@ -301,7 +305,16 @@
        * settings/dialog modals against the host too (vh would be unscaled and
        * push the top of the modal, e.g. the backup button, out of view). */
       '.backdrop{padding:10px}' +
-      '.modal{width:100%;max-width:100%;max-height:100%;box-sizing:border-box;padding:22px 24px 20px}' +
+      '.modal{width:100%;max-width:100%;max-height:100%;box-sizing:border-box;padding:22px 24px 48px}' +
+      'input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}' +
+      '.fht-num{position:relative;display:flex;width:112px;flex:0 0 auto}' +
+      '.fht-num input[type=number]{width:100%;padding-right:42px;text-align:center;appearance:textfield;-moz-appearance:textfield;box-sizing:border-box}' +
+      '.fht-num-btns{position:absolute;right:4px;top:4px;bottom:4px;width:36px;display:flex;flex-direction:column;border-radius:9px;overflow:hidden;border:1px solid #3a4a61;background:#0b1119}' +
+      '.fht-num-btns button{flex:1 1 50%;border:0;background:transparent;color:#cbd7e8;font-size:13px;line-height:1;cursor:pointer;padding:0;display:flex;align-items:center;justify-content:center}' +
+      '.fht-num-btns button:first-child{border-bottom:1px solid #233247}' +
+      '.fht-num-btns button:hover:not(:disabled){background:#17395c;color:#fff}' +
+      '.fht-num-btns button:active:not(:disabled){background:#20558c}' +
+      '.fht-num-btns button:disabled{opacity:.35;cursor:not-allowed}' +
       '.closed-overlay{padding:10px}' +
       '.closed-box{max-height:100%;overflow:auto}' +
       '.fht-dd{position:relative;width:100%}' +
@@ -327,7 +340,7 @@
       settingsBackdrop: $('settingsBackdrop'), closeSettings: $('closeSettings'),
       language: $('language'), languageSyncBtn: $('languageSyncBtn'), applyBtn: $('applyBtn'),
       backupWarning: $('backupWarning'), restoreBtn: $('restoreBtn'),
-      cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'),
+      cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'), cooldownUp: $('cooldownUp'), cooldownDown: $('cooldownDown'),
       protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'), doneBtn: $('doneBtn'),
       riskBackdrop: $('riskBackdrop'), riskClose: $('riskClose'), riskCancel: $('riskCancel'),
       riskConfirm: $('riskConfirm'), riskCount: $('riskCount'), riskCountdown: $('riskCountdown'),
@@ -350,6 +363,7 @@
   /* ------------------------------------------------------------------ events (bound once) */
   function bindEvents() {
     el.masterSwitch.addEventListener('click', function () {
+      if (srv && srv.umeframeHz === 90) return;
       if (!requireApplied()) return;
       resetArmed(); ui.bothPresses = 0;
       act('set_master', { on: !srv.master });
@@ -374,6 +388,7 @@
     });
 
     function togglePermanentOff(side) {
+      if (srv && srv.umeframeHz === 90) return;
       if (!requireApplied()) return;
       if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
       resetArmed(); ui.bothPresses = 0;
@@ -383,6 +398,7 @@
     el.permRight.addEventListener('click', function () { togglePermanentOff('right'); });
 
     function togglePermanentEnable(side) {
+      if (srv && srv.umeframeHz === 90) return;
       if (!requireApplied()) return;
       if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
       if (!srv.master) return;
@@ -524,15 +540,28 @@
       });
     });
 
+    function stepCooldown(delta) {
+      if (!srv || !canModify() || srv.umeframeHz === 90) return;
+      var v = Number(el.cooldownInput.value);
+      if (!Number.isFinite(v)) v = Math.round((srv.cooldownMs || 0) / 1000);
+      v = Math.max(0, Math.min(60, Math.round(v) + delta));
+      el.cooldownInput.value = String(v);
+      el.cooldownRange.value = String(Math.min(10, v));
+      act('set_cooldown', { sec: v });
+    }
+    if (el.cooldownUp) el.cooldownUp.addEventListener('click', function (e) { e.preventDefault(); stepCooldown(1); });
+    if (el.cooldownDown) el.cooldownDown.addEventListener('click', function (e) { e.preventDefault(); stepCooldown(-1); });
     el.cooldownRange.addEventListener('input', function (e) {
       var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
       el.cooldownInput.value = String(v);
     });
     el.cooldownRange.addEventListener('change', function (e) {
+      if (srv && srv.umeframeHz === 90) return;
       var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
       act('set_cooldown', { sec: v });
     });
     el.cooldownInput.addEventListener('change', function (e) {
+      if (srv && srv.umeframeHz === 90) { render(); return; }
       var v = Number(e.target.value);
       if (!Number.isFinite(v)) v = 5;
       v = Math.max(0, Math.min(60, Math.round(v)));

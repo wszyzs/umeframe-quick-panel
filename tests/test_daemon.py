@@ -255,6 +255,49 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(st["permanentEnableRight"])
         self.assertEqual(calls, [])
 
+
+    def test_fast_hands_90_disables_mode_controls(self):
+        self.apply()
+        fh = self.home / ".config/frame-hand-tracking/fast_hands"
+        write(fh, "90")
+        st = self.panel.build_state()
+        self.assertEqual(st["umeframeHz"], 90)
+        for act, kw in (("set_master", {"on": False}), ("force", {"side": "both"}),
+                        ("set_perm_on", {"side": "left", "on": True}),
+                        ("set_perm_off", {"side": "left", "on": True}),
+                        ("set_cooldown", {"sec": 5})):
+            r = self.do(act, **kw)
+            self.assertFalse(r["ok"], (act, r))
+            self.assertIn("90Hz", r["error"])
+        # non-mode actions stay available
+        self.assertTrue(self.do("set_protection", disabled=True)["ok"])
+        self.assertTrue(self.do("set_lang", lang="zh")["ok"])
+        # switching back restores the controls automatically
+        write(fh, "60")
+        self.assertTrue(self.do("set_master", on=False)["ok"])
+        self.assertTrue(self.do("set_cooldown", sec=5)["ok"])
+
+    def test_force_ends_when_fast_hands_goes_90(self):
+        self.apply()
+        fh = self.home / ".config/frame-hand-tracking/fast_hands"
+        write(fh, "60")
+        self.do("set_cooldown", sec=30)
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"], r)
+        self.assertIsNotNone(self.panel.state()["force"])
+        write(fh, "90")
+        stop = threading.Event()
+        th = threading.Thread(target=self.panel.scheduler, args=(stop,), daemon=True)
+        th.start()
+        try:
+            end = time.time() + 3
+            while time.time() < end and self.panel.state()["force"] is not None:
+                time.sleep(0.1)
+            self.assertIsNone(self.panel.state()["force"])
+        finally:
+            stop.set()
+            th.join(timeout=2)
+
     def test_steamvr_restart_triggers_protection(self):
         """Daemon stays alive across SteamVR restarts; a new session stamp must apply protection."""
         self.apply()
@@ -278,6 +321,7 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(st["restartNotice"])
 
         # protection disabled: a restart must leave everything alone
+        write(self.home / ".config/frame-hand-tracking/fast_hands", "60")
         self.do("set_perm_on", side="left", on=True)
         self.do("set_perm_on", side="right", on=True)
         write(self.home / ".config/frame-hand-tracking/fast_hands", "90")

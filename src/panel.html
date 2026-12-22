@@ -480,7 +480,7 @@
       <label for="cooldownInput" data-i18n="cooldownSetting" style="margin-top:22px">Controller input lockout duration</label>
       <div class="range-row">
         <input type="range" id="cooldownRange" min="0" max="10" step="1" value="5" aria-label="0-10 seconds">
-        <input type="number" id="cooldownInput" min="0" max="60" step="1" value="5">
+        <div class="fht-num"><input type="number" id="cooldownInput" min="0" max="60" step="1" value="5" aria-label="0-60 seconds"><div class="fht-num-btns"><button type="button" id="cooldownUp" aria-label="Increase">▲</button><button type="button" id="cooldownDown" aria-label="Decrease">▼</button></div></div>
       </div>
       <div class="note-sm" data-i18n="cooldownNote">Slider 0–10 s; manual input 0–60 s. Minimum 0 s, maximum 60 s.</div>
     </div>

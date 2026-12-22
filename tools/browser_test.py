@@ -235,6 +235,20 @@ def main():
         # 5) force both: three presses
         cdp.ev("(function(){" + SR + ".getElementById('masterSwitch').click()})()")
         wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.master)" % DAEMON_PORT) is True, 8, "master on")
+        # 90Hz: mode controls disabled; settings gear still works; back to 60 restores automatically
+        fh = home / ".config" / "frame-hand-tracking" / "fast_hands"
+        write(fh, "90")
+        wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is True, 8, "master disabled at 90Hz")
+        assert cdp.ev(SR + ".getElementById('forceBothBtn').disabled") is True
+        assert cdp.ev(SR + ".getElementById('permLeft').disabled") is True
+        assert cdp.ev(SR + ".getElementById('permOnLeft').disabled") is True
+        assert cdp.ev(SR + ".getElementById('cooldownRange').disabled") is True
+        assert cdp.ev(SR + ".getElementById('cooldownUp').disabled") is True
+        assert cdp.ev(SR + ".getElementById('gearBtn').disabled") is False
+        write(fh, "60")
+        wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 8, "master re-enabled at 60Hz")
+        assert cdp.ev(SR + ".getElementById('forceBothBtn').disabled") is False
+        print("ok: 90Hz disables mode controls, 60Hz restores them")
         time.sleep(0.5)
         for i in range(3):
             cdp.ev(SR + ".getElementById('forceBothBtn').click()")
