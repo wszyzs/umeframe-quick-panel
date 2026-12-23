@@ -3,7 +3,6 @@
 
 Adds a hand-tracking tab to the right of `?` in Steam Frame's Quick Access Menu (QAM): camera hand-tracking switch, Force Left/Right/Both, per-side permanent switches, controller lockout, anti-stuck protection, backup/restore, language sync, update channels. No system files (`/opt/steamvr`, `/etc`, …) are modified.
 
-Repo: <https://github.com/wszyzs/umeframe-quick-panel> · Downloads: <https://github.com/wszyzs/umeframe-quick-panel/releases>
 
 ## How it works
 
