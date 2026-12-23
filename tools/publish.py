@@ -27,6 +27,7 @@ SKIP_DIRS = {".tmp", "dist", "__pycache__", ".git", ".deploy-lib", ".pytest_cach
 SKIP_FILES = {"HANDOFF.md", "Thumbs.db", ".DS_Store", "secrets", "secret", "harness"}
 SKIP_NAME_RE = re.compile(r"(^|[._-])(secrets?|credentials?|tokens?|harness)([._-]|$)", re.I)
 ALLOWED_NEW_PREFIXES = ("device/patch/", "tests/", "framely/", "docs/")
+ALLOWED_NEW_FILES = {"manifest.json", "icon.png"}
 API = "https://api.github.com"
 
 
@@ -108,6 +109,8 @@ def local_git_mode(path):
 
 
 def allowed_new_path(rel):
+    if rel in ALLOWED_NEW_FILES:
+        return True
     if rel.startswith("RELEASE_NOTES_v") and rel.endswith(".md"):
         return True
     if rel == "tools/uninstall_demo.html":

@@ -85,6 +85,44 @@ class PackTests(unittest.TestCase):
         self.assertIn("Toggle semantics", page)
         self.assertIn("开关语义", page)
 
+    def test_package_download_url_and_root_manifest_icon(self):
+        root_manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(root_manifest["id"], "ume.umeframe-quick-panel")
+        self.assertEqual(root_manifest["version"], "0.6.0")
+        self.assertEqual(root_manifest["icon"], "icon.png")
+        self.assertEqual(root_manifest["files"], {})
+        self.assertNotIn("downloadUrl", root_manifest)
+        with zipfile.ZipFile(self.path) as zf:
+            packaged = json.loads(zf.read("manifest.json"))
+            self.assertEqual(packaged["downloadUrl"], pack_mod.DEFAULT_DOWNLOAD_URL)
+            self.assertEqual(zf.read("icon.png"), (ROOT / "icon.png").read_bytes())
+        for key in ("id", "name", "version", "description", "author", "details",
+                    "tags", "icon", "backend", "lifecycle", "ui"):
+            self.assertEqual(packaged[key], root_manifest[key], key)
+
+    def test_release_json_generation(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "release.json"
+            document = pack_mod.release_json(self.path, out)
+            self.assertEqual(document["schemaVersion"], 1)
+            self.assertEqual(len(document["plugins"]), 1)
+            plugin = document["plugins"][0]
+            for required in ("id", "name", "version", "apiVersion", "author",
+                             "description", "asset", "size", "sha256", "runAs"):
+                self.assertIn(required, plugin)
+            self.assertEqual(plugin["asset"], self.path.name)
+            self.assertEqual(plugin["sha256"], self.digest)
+            self.assertEqual(plugin["size"], self.path.stat().st_size)
+            self.assertEqual(plugin["runAs"], "steamos")
+            self.assertNotIn("downloadUrl", plugin)
+            self.assertNotIn("backend", plugin)
+            self.assertNotIn("files", plugin)
+            icon_path = out.parent / plugin["icon"]
+            self.assertTrue(icon_path.is_file())
+            self.assertEqual(icon_path.read_bytes(), (ROOT / "icon.png").read_bytes())
+            self.assertTrue(out.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
