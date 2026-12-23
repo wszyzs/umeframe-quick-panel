@@ -267,7 +267,7 @@ def ensure_release(owner, commit_sha, prerelease):
         "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
         "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
         "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
-        "\n\nBuilt entirely by 大肥鱼.\n\n"
+        "\n\nGuided by GPT-6.3 Astra; built jointly by Qwen 4 Max, Dafeiyu v4.1 Flash 1214, and GLM-5.3; I was just staring blankly at the computer.\n\n"
         "See README.md for install and the per-hand driver patch." % ver
     )
     ensure_tag_absent(owner)
