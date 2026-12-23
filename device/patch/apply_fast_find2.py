@@ -65,40 +65,6 @@ def apply(root):
             "boost-skip-guess")
     p.write_text(t, encoding="utf-8", newline="\n")
 
-    p = root / "src/backends/mediapipe/mediapipe_backend.cpp"
-    t = p.read_text(encoding="utf-8")
-    t = rep(t, "        if (searching_now && in.search_hint && (!meta_direct_ || in.verify_detector_seeds)) {\n",
-            "        if (searching_now && in.search_hint && (!meta_direct_ || in.verify_detector_seeds || (in.boost & 3))) {\n", "mediapipe-hint-in-direct-mode")
-    old_proc = "    BackendOutput process(const BackendInput& in) override {\n"
-    t = rep(t, old_proc, old_proc + "        boost_ = in.boost;\n", "mediapipe-boost-set")
-    old = ("        auto eligible = [&](size_t k) {\n"
-           "            const Cam& cam = *cams_[k];\n"
-           "            return imgs[k].data && cam.search && cam.cadence.due(cam.tracks[0].active + cam.tracks[1].active, 1);\n"
-           "        };\n")
-    new = old + ("        qp_palm_index_ = -1;\n"
-                 "        if ((in.boost & 3) && !(in.boost & 4)) {\n"
-                 "            for (size_t k = 0; k < cams_.size(); ++k)\n"
-                 "                if (eligible(k)) { qp_palm_index_ = cams_[k]->index; break; }\n"
-                 "        }\n")
-    t = rep(t, old, new, "mediapipe-palm-camera")
-    t = rep(t, "                auto res = det.find_multi(views, min_meta_);", "                auto res = det.find_multi(views, qp_min_score());", "mediapipe-batch-threshold")
-    t = rep(t, "                    cam.batch_finds = cam.meta->find(img, cam.feed, min_meta_);", "                    cam.batch_finds = cam.meta->find(img, cam.feed, qp_min_score());", "mediapipe-single-threshold")
-    t = rep(t, "            if (!cam.meta || !meta_only_) {\n                for (const Palm& p : cam.models.detect_palms(img, cam.turn, min_palm_)) finds.push_back(rect_from_palm(p));\n",
-            "            if (cam.index == qp_palm_index_ || !cam.meta || !meta_only_) {\n                for (const Palm& p : cam.models.detect_palms(img, cam.turn, min_palm_)) finds.push_back(rect_from_palm(p));\n",
-            "mediapipe-palm-parallel")
-    old = "private:\n    // A hand found in 3D: start following it in cameras that see it but don't follow it yet (no detector needed).\n"
-    new = ("private:\n"
-           "    float qp_min_score() const {\n"
-           "        if ((boost_ & 3) && !(boost_ & 4)) return std::max(0.3f, min_meta_ * 0.7f);\n"
-           "        return min_meta_;\n"
-           "    }\n"
-           "    // A hand found in 3D: start following it in cameras that see it but don't follow it yet (no detector needed).\n")
-    t = rep(t, old, new, "mediapipe-min-score")
-    t = rep(t, "    bool meta_batch_ = true;\n",
-            "    bool meta_batch_ = true;\n    uint8_t boost_ = 0;  // Quick Panel find boost mask\n    int qp_palm_index_ = -1;\n",
-            "mediapipe-members")
-    p.write_text(t, encoding="utf-8", newline="\n")
-
     p = root / "src/daemon/trackerd.cpp"
     t = p.read_text(encoding="utf-8")
     old = '''            {

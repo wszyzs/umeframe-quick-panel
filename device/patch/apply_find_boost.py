@@ -133,6 +133,7 @@ def patch_trackerd(text):
         "                }\n"
         "                // find the boosted side even if a controller is held in it (pause_when_controllers_active)\n"
         "                if (in.boost) in.paused = static_cast<uint8_t>(in.paused & ~(in.boost & 3));\n"
+        "                if (in.boost) in.paused = static_cast<uint8_t>(in.paused & ~(in.boost & 3));  // find the boosted side even while its controller is held\n"
         "            }\n",
         "boost-input",
     )
