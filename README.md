@@ -5,7 +5,11 @@
 
 在 Steam Frame 的快速设置菜单（QAM）底栏 `?` 右侧加一个手追标签：摄像头手追开关、强制手追、单侧永久开关、屏蔽手柄输入、防卡保护、备份/还原、语言同步、更新渠道。不修改 `/opt/steamvr`、`/etc` 等系统文件。
 
-仓库：<https://github.com/wszyzs/umeframe-quick-panel> · 下载：<https://github.com/wszyzs/umeframe-quick-panel/releases>
+## 界面演示
+
+| 快速面板主界面（中文） | 头显内实拍 |
+| :---: | :---: |
+| <img src="docs/demo-panel-zh.png" height="420" alt="快速面板主界面（中文）"> | <img src="docs/demo-headset.png" height="420" alt="头显内快速面板实拍"> |
 
 ## 原理展示
 
@@ -97,4 +101,4 @@ install.sh  uninstall.sh  diagnose.sh  VERSION
 
 ## 鸣谢
 
-- 本项目全程由 **大肥鱼** 构建。
+- 本项目由 **GPT-6.3 Astra** 指导，**Qwen 4 Max（千问4）**、**大肥鱼 v4.1 Flash 1214** 与 **GLM-5.3（智谱）** 共同构建；我只是在旁边对着电脑发呆。
