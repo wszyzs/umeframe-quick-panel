@@ -1,0 +1,87 @@
+"""Tests for framely pack.py: zip structure, sha256 manifest, shebang checks."""
+import hashlib
+import importlib.util
+import json
+import sys
+import unittest
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "framely"))
+import pack as pack_mod
+
+
+class PackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = ROOT / ".tmp" / "test-pack" / "ume.umeframe-quick-panel-0.6.0.framely"
+        cls.out.parent.mkdir(parents=True, exist_ok=True)
+        cls.path, cls.digest = pack_mod.pack(ROOT / "framely", cls.out)
+
+    def test_zip_structure_and_hashes(self):
+        with zipfile.ZipFile(self.path) as zf:
+            names = zf.namelist()
+            self.assertIn("manifest.json", names)
+            self.assertEqual(len(names), len(set(names)), "duplicate zip entries")
+            manifest = json.loads(zf.read("manifest.json"))
+            payload_names = [n for n in names if n != "manifest.json"]
+            self.assertEqual(set(payload_names), set(manifest["files"]))
+            for rel, digest in manifest["files"].items():
+                self.assertEqual(hashlib.sha256(zf.read(rel)).hexdigest(), digest)
+
+    def test_executable_entries_have_shebang(self):
+        manifest = json.loads(self.path.with_suffix(".json").read_text(encoding="utf-8")) if False else None
+        with zipfile.ZipFile(self.path) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+        entries = [manifest["backend"]["entry"]]
+        for hook in ("onInstall", "onUninstall"):
+            entries.append(manifest["lifecycle"][hook]["entry"])
+        with zipfile.ZipFile(self.path) as zf:
+            for entry in entries:
+                self.assertTrue(zf.read(entry).startswith(b"#!"), "missing shebang: %s" % entry)
+
+    def test_icon_is_valid_png(self):
+        with zipfile.ZipFile(self.path) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+            icon = zf.read(manifest["icon"])
+        dims = pack_mod.png_dimensions(icon)
+        self.assertEqual(dims, (256, 256))
+
+    def test_excluded_dev_files_not_packed(self):
+        with zipfile.ZipFile(self.path) as zf:
+            names = zf.namelist()
+        for excluded in ("pack.py", "package.json", "src/QuickPage.tsx", "src/main.tsx"):
+            self.assertNotIn(excluded, names)
+
+    def test_output_digest_matches_file(self):
+        self.assertEqual(hashlib.sha256(self.path.read_bytes()).hexdigest(), self.digest)
+
+    def test_runtime_files_staged_in_zip(self):
+        import tempfile
+        with zipfile.ZipFile(self.path) as zf:
+            names = zf.namelist()
+        for rel in ("device/fht_qamd.py", "device/fht_qam.js", "device/lang/zh/fht_settings",
+                    "device/lang/zh-Hant/simhei.ttf", "VERSION", "install.sh"):
+            self.assertIn(rel, names)
+        with zipfile.ZipFile(self.path) as zf, tempfile.TemporaryDirectory() as tmp:
+            zf.extractall(tmp)
+            extracted = Path(tmp)
+            for rel in ("device/fht_qamd.py", "device/fht_qam.js", "device/lang/zh/fht_settings",
+                        "VERSION", "install.sh", "page.js"):
+                self.assertTrue((extracted / rel).is_file(), "missing after unpack: %s" % rel)
+
+    def test_page_bundle_non_trivial(self):
+        with zipfile.ZipFile(self.path) as zf:
+            page = zf.read("page.js").decode("utf-8")
+        self.assertGreater(len(page.encode("utf-8")), 2048, "page.js too small")
+        self.assertIn("__framelyBridge", page)
+        self.assertIn("uninstallProgress", page)
+        self.assertIn("uninstall", page)
+        self.assertIn("Toggle semantics", page)
+        self.assertIn("开关语义", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,7 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 UPDATE_REPO_DEFAULT = "wszyzs/umeframe-quick-panel"
 DEFAULT_PORT = 17872
 # Supported UmeFrame versions. Base 1.2.0, with an optional suffix:
@@ -60,6 +60,15 @@ LANG_FILES = [
 ]
 CONF_FILES = [rel for rel in TRACKED_FILES if rel not in LANG_FILES]
 RESTORE_UPGRADE_WARNING = "UmeFrame was updated; language/settings files were not rolled back"
+UNINSTALL_NO_BACKUP_WARNING = "No backup found; UmeFrame files were not restored"
+UNINSTALL_CONFIG_KEYS = (
+    "hand_off_left",
+    "hand_off_right",
+    "hand_force_left",
+    "hand_force_right",
+    "controllers_with_hands_left",
+    "controllers_with_hands_right",
+)
 
 log = logging.getLogger("fht-qam")
 
@@ -487,6 +496,14 @@ class QuickPanel:
         self._tracker_cache = {}
         self._lang_hashes = {}
         self._update_lock = threading.Lock()
+        self._uninstall_progress = None
+        self._uninstall_active = False
+        self._uninstall_thread = None
+        self.injector_stop_event = None
+        try:
+            self.uninstall_stage_delay = max(0.0, min(5.0, float(os.environ.get("FHT_QAM_UNINSTALL_STAGE_DELAY", "0.25"))))
+        except ValueError:
+            self.uninstall_stage_delay = 0.25
 
     # ---------------- persistence
     def load_state(self) -> dict:
@@ -942,6 +959,24 @@ class QuickPanel:
             return True, RESTORE_UPGRADE_WARNING
         return True, None
 
+    def _backup_live_differs(self) -> bool:
+        man = self._load_manifest()
+        if not man:
+            return False
+        for e in man["files"]:
+            target = self.home / e["rel"]
+            if e["existed"]:
+                if not target.is_file():
+                    return True
+                try:
+                    if sha256_file(target) != e["sha256"]:
+                        return True
+                except OSError:
+                    return True
+            elif target.exists():
+                return True
+        return False
+
     # ---------------- driver keys
     def _driver_path(self) -> Path:
         return self.ume_cfg / "driver.txt"
@@ -1189,20 +1224,45 @@ class QuickPanel:
             "streamSuspend": st.get("streamSuspend"),
             "findBoost": bool(st.get("findBoost", False)),
             "backupPath": str(self.backup),
+            "uninstallProgress": self.uninstall_progress(),
         })
         return out
 
     # ---------------- actions
+    def uninstall_progress(self):
+        progress = self._uninstall_progress
+        return dict(progress) if isinstance(progress, dict) else None
+
+    def _set_uninstall_progress(self, phase, pct, detail, done=False, error=None, warning=None):
+        with self._lock:
+            progress = {
+                "phase": phase,
+                "pct": int(pct),
+                "detail": detail,
+                "done": bool(done),
+                "error": error,
+            }
+            if warning:
+                progress["warning"] = warning
+            self._uninstall_progress = progress
+        return self.uninstall_progress()
+
     def action(self, payload) -> dict:
         if not isinstance(payload, dict) or not isinstance(payload.get("action"), str):
             return {"ok": False, "error": "bad request"}
         name = payload["action"]
         if name in ("check_update", "update_install"):
             return self._update_action(name)
+        if name == "uninstall_progress":
+            with self._lock:
+                state = self.build_state()
+            return {"ok": True, "uninstallProgress": self.uninstall_progress(), "state": state, "now": state["now"]}
         with self._lock:
             try:
+                if self._uninstall_active and name != "uninstall":
+                    raise ActionError("Uninstall is in progress")
                 if name in ("uninstall", "set_update_channel") and self._update_lock.locked():
-                    raise ActionError("An update is in progress")
+                    raise ActionError("An uninstall is in progress" if name == "uninstall" else "An update is in progress")
                 fn = getattr(self, "act_" + name, None)
                 if fn is None:
                     return {"ok": False, "error": "unknown action"}
@@ -1691,6 +1751,32 @@ class QuickPanel:
         self.unmark()
         return {"warning": warning} if warning else {}
 
+    def act_restore_fresh(self, payload=None):
+        """Restore the backup if applied and reset persisted settings to defaults."""
+        st = self.state()
+        restored = False
+        warning = None
+        modified = bool(st.get("modifiedApplied"))
+        marker = self.marker_present()
+        backup_exists = self.backup_exists()
+        manifest_ok = backup_exists and self.manifest_valid()
+        drifted = manifest_ok and self._backup_live_differs()
+        if modified or marker or drifted:
+            if not manifest_ok:
+                raise ActionError("backup snapshot is invalid")
+            ok, warning = self.restore_files()
+            if not ok:
+                raise ActionError("restore failed")
+            restored = True
+            self.unmark()
+        fresh = default_state()
+        fresh["backupExists"] = self.backup_exists()
+        self._state = fresh
+        result = {"fresh": True, "restored": restored}
+        if warning:
+            result["warning"] = warning
+        return result
+
     def act_restore_residual(self, payload=None):
         if not self.backup_exists():
             raise ActionError("no residual backup")
@@ -1716,37 +1802,191 @@ class QuickPanel:
         return {"warning": warning} if warning else {}
 
     def act_uninstall(self, payload=None):
-        st = self.state()
-        if not st["backupExists"]:
-            raise ActionError("nothing to uninstall")
+        if self._uninstall_active:
+            return {"started": True, "uninstallProgress": self.uninstall_progress()}
+        if not self._update_lock.acquire(blocking=False):
+            raise ActionError("An update or uninstall is in progress")
+        self._uninstall_active = True
+        self._set_uninstall_progress("stopping_injector", 10, "Stopping injector and removing tab")
+        thread = threading.Thread(target=self._run_uninstall, daemon=True, name="fht-qam-uninstall")
+        self._uninstall_thread = thread
+        thread.start()
+        return {"started": True, "uninstallProgress": self.uninstall_progress()}
+
+    def _uninstall_delay(self):
+        delay = float(getattr(self, "uninstall_stage_delay", 0.0) or 0.0)
+        if delay > 0:
+            time.sleep(delay)
+
+    def _cleanup_config_keys(self):
+        for path in (self._driver_path(), self.ume_cfg / "handtracking.conf"):
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                continue
+            cleaned = del_conf_keys(text, UNINSTALL_CONFIG_KEYS)
+            if cleaned != text:
+                mode = stat.S_IMODE(path.stat().st_mode)
+                atomic_write_text(path, cleaned, mode)
+
+    def _run_uninstall(self):
         warning = None
-        if st["modifiedApplied"]:
-            if not self.manifest_valid():
-                raise ActionError("restore failed; uninstall aborted")
-            ok, warning = self.restore_files()
-            if not ok:
-                raise ActionError("restore failed; uninstall aborted")
-        self._clear_force()
-        st["modifiedApplied"] = False
-        st["streamSuspend"] = None
-        self.unmark()
-        self.save_state()
-        self._spawn_self_removal()
-        return {"warning": warning} if warning else {}
+        pct = 10
+        try:
+            stop_event = getattr(self, "injector_stop_event", None)
+            if stop_event is not None:
+                try:
+                    stop_event.set()
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("uninstall could not stop injector cleanly: %s", exc)
+            self._uninstall_delay()
+
+            pct = 40
+            self._set_uninstall_progress("restoring_files", pct, "Restoring files from backup")
+            self._uninstall_delay()
+            with self._lock:
+                st = self.state()
+                modified = bool(st["modifiedApplied"])
+                backup_exists = self.backup_exists()
+            if not backup_exists:
+                warning = UNINSTALL_NO_BACKUP_WARNING
+            elif modified:
+                if not self.manifest_valid():
+                    raise ActionError("restore failed; uninstall aborted")
+                ok, warning = self.restore_files()
+                if not ok:
+                    raise ActionError("restore failed; uninstall aborted")
+                with self._lock:
+                    st = self.state()
+                    st["modifiedApplied"] = False
+                    st["streamSuspend"] = None
+                    self._clear_force()
+                    self.save_state()
+
+            pct = 60
+            self._set_uninstall_progress("cleaning_config", pct, "Cleaning configuration keys")
+            self._uninstall_delay()
+            try:
+                self._cleanup_config_keys()
+            except Exception as exc:  # noqa: BLE001
+                raise ActionError("config cleanup failed: %s" % exc)
+
+            pct = 80
+            self._set_uninstall_progress("removing_service", pct, "Removing service and plugin files")
+            self._uninstall_delay()
+
+            cleanup_errors = self._cleanup_installed_resources()
+            if cleanup_errors:
+                raise ActionError("cleanup failed: " + "; ".join(cleanup_errors))
+            self._uninstall_delay()
+            self._spawn_self_removal()
+            self._set_uninstall_progress("done", 100, "Final cleanup and backup removal", done=True, warning=warning)
+        except Exception as exc:  # noqa: BLE001
+            message = str(exc) or exc.__class__.__name__
+            log.warning("uninstall failed: %s", message)
+            self._set_uninstall_progress("error", pct, message, done=True, error=message)
+        finally:
+            with self._lock:
+                self._uninstall_active = False
+                self._uninstall_thread = None
+            try:
+                self._update_lock.release()
+            except RuntimeError:
+                pass
+
+    def _remove_owned_tree(self, path):
+        path = Path(path)
+        if not path.exists() and not path.is_symlink():
+            return
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        forbidden = {
+            Path("/").resolve(),
+            self.home.resolve(),
+            (self.home / ".config").resolve(),
+            (self.home / ".local").resolve(),
+            (self.home / ".local" / "share").resolve(),
+        }
+        if resolved in forbidden:
+            raise OSError("refusing to remove protected path %s" % path)
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            return
+        repo_root = Path(__file__).resolve().parent.parent
+        if path.resolve() == (repo_root / "device").resolve() and (repo_root / "src").is_dir():
+            return
+        shutil.rmtree(path)
+
+    def _unit_files(self):
+        unit_dirs = [self.home / ".config" / "systemd" / "user"]
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            extra = Path(xdg) / "systemd" / "user"
+            if extra not in unit_dirs:
+                unit_dirs.append(extra)
+        return [unit_dir / "fht-qam.service" for unit_dir in unit_dirs]
+
+    def _cleanup_installed_resources(self):
+        errors = []
+        self._run(["systemctl", "--user", "disable", "fht-qam.service"], timeout=10)
+        loggers = [logging.getLogger(), log]
+        loggers.extend(v for v in logging.root.manager.loggerDict.values() if isinstance(v, logging.Logger))
+        for logger in {id(item): item for item in loggers}.values():
+            for handler in list(logger.handlers):
+                if isinstance(handler, logging.FileHandler):
+                    try:
+                        handler.flush()
+                        handler.close()
+                    except Exception:
+                        pass
+                    logger.removeHandler(handler)
+        for label, path in (("install", self.install_dir), ("config", self.qp_cfg)):
+            try:
+                self._remove_owned_tree(path)
+            except OSError as exc:
+                errors.append("%s %s: %s" % (label, path, exc))
+        if not errors:
+            try:
+                self._remove_owned_tree(self.backup)
+            except OSError as exc:
+                errors.append("backup %s: %s" % (self.backup, exc))
+        return errors
 
     def _spawn_self_removal(self):
         if os.environ.get("FHT_QAM_TEST_NO_UNINSTALL") == "1":
             return
-        install = str(self.install_dir)
-        cfg = str(self.qp_cfg)
-        backup = str(self.backup)
+        remove_units = "rm -f " + " ".join(shquote(str(unit)) for unit in self._unit_files())
         script = (
-            "sleep 1; systemctl --user disable --now fht-qam.service >/dev/null 2>&1; "
-            "rm -rf %s %s %s" % (shquote(install), shquote(cfg), shquote(backup))
+            "sleep 2; systemctl --user stop fht-qam.service >/dev/null 2>&1 || true; "
+            f"{remove_units}; systemctl --user daemon-reload >/dev/null 2>&1 || true"
+        )
+        unit_name = "fht-qam-cleanup-%d" % time.time_ns()
+        cmd = [
+            "systemd-run", "--user", "--quiet", "--collect",
+            "--unit=" + unit_name, "--", "/bin/sh", "-c", script,
+        ]
+        try:
+            launched = subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5, env=self._user_env(),
+            )
+            if launched.returncode == 0:
+                return
+        except Exception:
+            pass
+        fallback = (
+            "sleep 2; systemctl --user --no-block stop fht-qam.service >/dev/null 2>&1; "
+            f"{remove_units}; systemctl --user daemon-reload >/dev/null 2>&1 || true"
         )
         try:
-            subprocess.Popen(["sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True, env=self._user_env())
+            subprocess.Popen(
+                ["sh", "-c", fallback], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, env=self._user_env(),
+            )
         except Exception as exc:  # noqa: BLE001
             log.error("self removal failed to spawn: %s", exc)
 
@@ -2103,14 +2343,25 @@ def main(argv=None):
     ap.add_argument("--home", default=None)
     ap.add_argument("--no-injector", action="store_true")
     ap.add_argument("--inject-only", action="store_true", help="only run the CDP injector (debug)")
+    ap.add_argument("--restore-only", action="store_true", help="restore UmeFrame and reset settings, then exit")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args(argv)
 
     panel = QuickPanel(home=args.home)
+    if args.restore_only:
+        result = panel.action({"action": "restore_fresh"})
+        if not result.get("ok"):
+            print("restore failed: %s" % (result.get("error") or "unknown error"), file=sys.stderr)
+            return 1
+        if result.get("warning"):
+            print("warning: %s" % result["warning"])
+        print("restored" if result.get("restored") else "nothing to restore")
+        return 0
     setup_logging(panel.qp_cfg / "qam.log", args.verbose)
     log.info("starting UmeFrame Quick Panel daemon v%s (home=%s)", panel.version(), panel.home)
 
     stop_event = threading.Event()
+    panel.injector_stop_event = stop_event
     ports = [int(x) for x in os.environ.get("FHT_QAM_CDP_PORTS", "8081,9222").split(",") if x.strip()]
     injector = None
     if not args.no_injector and os.environ.get("FHT_QAM_NO_INJECTOR") != "1":

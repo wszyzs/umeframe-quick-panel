@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "ume.umeframe-quick-panel",
+  "name": "UmeFrame Quick Panel",
+  "version": "0.6.0",
+  "author": "umeframe-quick-panel contributors",
+  "description": "Quick panel for UmeFrame hand tracking: enable/disable, per-hand switches, force window and Hz. Toggle OFF restores the UmeFrame backup; re-enable starts fresh.",
+  "details": "UmeFrame Quick Panel adds a Quick Access Menu tab to adjust UmeFrame 1.2.0+ hand tracking settings without editing config files: enable/disable hand tracking, permanent per-hand enable/disable, force-adjust window and refresh rate.\n\nUmeFrame Quick Panel 在快速访问菜单中加入一个标签页，无需手动编辑配置即可调整 UmeFrame 1.2.0+ 的手部追踪设置：启用/禁用手部追踪、单手永久启用/禁用、力度窗口与刷新率。\n\n⚠ Toggle semantics / 开关语义\n\nTurning the panel OFF restores UmeFrame from the backup taken when you first enabled it, and your panel settings are reset. Turning it ON again starts from a fresh initial state — settings are NOT preserved. / 关闭面板即从备份还原 UmeFrame，所有面板设置会被重置；重新开启即全新初始状态，设置不会保留。\n\nNo sudo needed — everything installs at the user level. / 无需 sudo，全部以用户级安装。\n\nUninstalling runs the panel's own staged uninstall flow (stop injector → restore files → clean config → remove service/files). / 卸载时执行分阶段卸载流程（停止注入 → 还原文件 → 清理配置 → 移除服务与文件）。",
+  "tags": ["UmeFrame", "hand tracking", "SteamVR", "quick panel"],
+  "icon": "icon.png",
+  "backend": {
+    "entry": "backend.py",
+    "runAs": "steamos",
+    "autostart": true
+  },
+  "ui": {
+    "quickPage": "page.js"
+  },
+  "lifecycle": {
+    "onInstall": {
+      "entry": "hooks/install.sh"
+    },
+    "onUninstall": {
+      "entry": "hooks/uninstall.sh"
+    },
+    "onStart": true,
+    "onStop": true,
+    "timeoutSeconds": 15
+  },
+  "files": {}
+}

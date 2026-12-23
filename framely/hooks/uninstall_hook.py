@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""Standalone uninstall hook: POST uninstall, poll progress, wait for stop."""
+import sys
+import time
+
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+
+from hook_common import daemon_action, deadline_remaining, process_running, wait_service_inactive, wait_uninstall_done
+
+
+def main():
+    result = daemon_action("uninstall")
+    if not result.get("ok"):
+        print("uninstall request failed: %s" % result.get("error", "unknown"), file=sys.stderr)
+        return 1
+    progress = wait_uninstall_done(timeout=8)
+    if progress is None or not progress.get("done"):
+        print("uninstall progress never reached done; not treating as success", file=sys.stderr)
+        return 1
+    if progress.get("error"):
+        print("uninstall failed at %s: %s" % (progress.get("phase"), progress["error"]), file=sys.stderr)
+        return 1
+    if not wait_service_inactive(timeout=6):
+        print("fht-qam.service still active after uninstall done", file=sys.stderr)
+        return 1
+    while deadline_remaining() > 0:
+        if not process_running("fht_qamd"):
+            break
+        time.sleep(0.5)
+    else:
+        print("fht_qamd process still running after uninstall done", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

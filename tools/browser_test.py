@@ -171,6 +171,7 @@ def main():
         "FHT_QAM_HOME": str(home), "FHT_QAM_NO_SYSTEMCTL": "1", "FHT_QAM_NO_INJECTOR": "1",
         "FHT_QAM_TEST_NO_UNINSTALL": "1", "FHT_QAM_UME_VERSION": "1.2.0",
         "FHT_QAM_DRIVER_PATH": str(install / "driver_dummy.so"), "FHT_QAM_PORT": str(DAEMON_PORT),
+        "FHT_QAM_UNINSTALL_STAGE_DELAY": "0.35",
     })
     daemon = subprocess.Popen([sys.executable, str(ROOT / "device" / "fht_qamd.py"), "--home", str(home),
                                "--port", str(DAEMON_PORT), "--no-injector"],
@@ -318,6 +319,39 @@ def main():
         wait(lambda: cdp.ev(SR + ".getElementById('applyBtn').style.display") == "", 5, "apply button reappears")
         wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is True, 5, "panel locked after restore")
         print("ok: restore restores files byte-for-byte and re-locks the panel")
+
+        # 10) uninstall progress: staged bar/step polling, then completion toast
+        wait(lambda: cdp.ev(SR + ".getElementById('uninstallBtn').disabled") is False, 5, "uninstall enabled")
+        cdp.ev(SR + ".getElementById('uninstallBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('uninstallBackdrop').classList.contains('show')"), 5, "uninstall modal")
+        cdp.ev(SR + ".getElementById('uninstallConfirm').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('uninstallProgress').classList.contains('show')"), 5, "uninstall progress")
+        notice_hidden = cdp.ev(SR + ".getElementById('uninstallNotice').hidden")
+        notice_text = cdp.ev(SR + ".getElementById('uninstallNotice').textContent")
+        assert notice_hidden is False and "面板將自動消失" in notice_text, (notice_hidden, notice_text)
+        seen_pcts = []
+        uninstall_final = None
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            snapshot = cdp.ev("(function(){var s=" + SR + ";return JSON.stringify({pct:Number(s.getElementById('uninstallBar').getAttribute('aria-valuenow')),step:s.getElementById('uninstallStep').textContent,done:!s.getElementById('uninstallProgressActions').hidden,error:!s.getElementById('uninstallError').hidden,toast:s.getElementById('toast').textContent});})()")
+            snap = json.loads(snapshot)
+            if not seen_pcts or seen_pcts[-1] != snap["pct"]:
+                seen_pcts.append(snap["pct"])
+            if snap["done"]:
+                uninstall_final = snap
+                break
+            time.sleep(0.1)
+        assert uninstall_final is not None, ("uninstall did not finish", seen_pcts)
+        assert not uninstall_final["error"], uninstall_final
+        assert uninstall_final["pct"] == 100, (seen_pcts, uninstall_final)
+        assert len(seen_pcts) >= 3, seen_pcts
+        assert "正在卸載" in cdp.ev(SR + ".getElementById('uninstallProgressTitle').textContent"), "localized progress title"
+        assert "完成" in uninstall_final["step"], uninstall_final
+        assert "已解除安裝" in uninstall_final["toast"], uninstall_final
+        cdp.ev(SR + ".getElementById('uninstallDismiss').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('uninstallBackdrop').classList.contains('show')") is False, 5, "uninstall modal closed")
+        assert cdp.ev(SR + ".getElementById('gearBtn').disabled") is False, "panel still usable"
+        print("ok: uninstall progress stages, completion toast, and dismiss flow", seen_pcts)
 
         cdp.ev("window.__fhtQam.close()")
         print("ALL BROWSER CHECKS PASSED")

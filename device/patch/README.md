@@ -1,11 +1,18 @@
-# UmeFrame 源码补丁与安装（Quick Panel v0.5.0）
+# UmeFrame 源码补丁与安装（Quick Panel v0.6.0）
 
 ## 为什么需要
 
 官方 UmeFrame 的 `driver.txt` 只有全局 `controllers_with_hands = true|false`，没有左/右手开关。
 Quick Panel 的 **强制左手/右手、永久关闭左/右手、永久开启左/右手** 需要按侧控制，同时还要让驱动、tracker 和找手加速配合工作。
 
-从 v0.5.0 起，所有源码改动合并为一个补丁 [`quick-panel.patch`](quick-panel.patch)，由 [`apply_qp.py`](apply_qp.py) 统一检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。
+当前 v0.6.0 使用统一补丁 [`quick-panel.patch`](quick-panel.patch)，由 [`apply_qp.py`](apply_qp.py) 检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。Framely 安装 hook 不会自动应用此补丁，仍由用户在需要单侧功能时手动运行 `apply_qp.py`。
+
+## 与 Framely 插件配合
+
+- Framely 安装 hook 使用 `sh install.sh --framely --yes --quiet` 安装并启动 `fht-qam.service`，但不执行 `systemctl --user enable`；重启后由 Framely 插件的启用状态决定是否启动。
+- Framely 关闭插件开关等价于还原备份并停止 `fht-qam`：优先调用 `POST /api/action {"action":"restore_fresh"}`，服务不可用时使用 `python3 fht_qamd.py --restore-only`；重新启用从全新初始状态开始。
+- Framely 卸载会调用本项目的分阶段流程（`uninstall` 后轮询 `uninstall_progress`）；没有备份时仍会清理并给出警告。
+- 本目录的源码补丁始终是可选手动流程，不会被 Framely 的安装、启用或卸载 hook 自动执行。
 
 补丁覆盖以下 6 个源码文件：
 
@@ -63,7 +70,7 @@ python3 device/patch/apply_qp.py --generate PRISTINE_SOURCE_ROOT MODIFIED_SOURCE
 
 ## 混合补丁状态与自动回退
 
-驱动和 tracker 必须同时具备 v0.5.0 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
+驱动和 tracker 必须同时具备 v0.6.0 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
 
 - 驱动：`driver_supports_perhand()` 在 `driver_fht.so` 中查找 `hand_off_` 与 `controllers_with_hands_` 标记。
 - tracker：`tracker_supports_handoff()` 在 `bin/fht-trackerd` 中查找 `hand_off_left` 与 `hand_force_left` 标记。

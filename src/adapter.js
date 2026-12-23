@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.5.0';
+  var QP_VERSION = '0.6.0';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -40,7 +40,9 @@
     armedEnableSide: null, bothPresses: 0,
     riskClicks: 0, riskRemaining: 3, riskTimer: null,
     tickTimer: null, pollTimer: null,
-    firstRunPending: false, bootStarted: false, bootTimer: null
+    firstRunPending: false, bootStarted: false, bootTimer: null,
+    uninstallRunning: false, uninstallProgress: null,
+    uninstallPollTimer: null, uninstallPollInFlight: false
   };
 
   /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
@@ -124,6 +126,125 @@
       }
       if (cb) cb(err, data);
     });
+  }
+
+  /* ------------------------------------------------------------------ uninstall progress */
+  var UNINSTALL_PHASE_KEYS = {
+    stopping_injector: 'uninstallPhaseStopping',
+    restoring_files: 'uninstallPhaseRestoring',
+    cleaning_config: 'uninstallPhaseCleaning',
+    removing_service: 'uninstallPhaseRemoving',
+    done: 'uninstallPhaseDone',
+    error: 'uninstallError'
+  };
+
+  function uninstallPhaseText(progress) {
+    if (!progress) return '';
+    var key = UNINSTALL_PHASE_KEYS[progress.phase];
+    return key ? t(key) : (progress.detail || progress.phase || '');
+  }
+
+  function stopUninstallPoll() {
+    if (ui.uninstallPollTimer) {
+      clearInterval(ui.uninstallPollTimer);
+      ui.uninstallPollTimer = null;
+    }
+  }
+
+  function setUninstallProgressView(progress) {
+    if (!el || !el.uninstallProgress) return;
+    var p = progress || { phase: 'stopping_injector', pct: 0, done: false, error: null };
+    var pct = Math.max(0, Math.min(100, Number(p.pct) || 0));
+    var failed = p.phase === 'error' || !!p.error;
+    var finished = !!(p.done || failed);
+    el.uninstallWarning.hidden = true;
+    el.uninstallActions.hidden = true;
+    el.uninstallProgress.classList.add('show');
+    el.uninstallProgress.classList.toggle('error', failed);
+    el.uninstallProgressTitle.textContent = failed ? t('uninstallError') : t('uninstallProgressTitle');
+    el.uninstallBarFill.style.width = pct + '%';
+    el.uninstallBar.setAttribute('aria-valuenow', String(pct));
+    var step = uninstallPhaseText(p);
+    el.uninstallStep.textContent = step;
+    if (!finished && !failed) {
+      var pctSpan = document.createElement('span');
+      pctSpan.className = 'uninstall-pct';
+      pctSpan.textContent = pct + '%';
+      el.uninstallStep.appendChild(pctSpan);
+    }
+    if (el.uninstallNotice) el.uninstallNotice.hidden = finished;
+    if (failed) {
+      el.uninstallError.hidden = false;
+      el.uninstallErrorText.textContent = p.error || p.detail || step;
+    } else {
+      el.uninstallError.hidden = true;
+      el.uninstallErrorText.textContent = '';
+    }
+    el.uninstallProgressActions.hidden = !finished;
+    el.uninstallClose.disabled = !finished;
+    el.uninstallCancel.disabled = !finished;
+    el.uninstallConfirm.disabled = !finished;
+  }
+
+  function resetUninstallModal() {
+    stopUninstallPoll();
+    ui.uninstallRunning = false;
+    ui.uninstallPollInFlight = false;
+    ui.uninstallProgress = null;
+    if (!el || !el.uninstallProgress) return;
+    el.uninstallWarning.hidden = false;
+    el.uninstallActions.hidden = false;
+    el.uninstallProgress.classList.remove('show', 'error');
+    el.uninstallProgressTitle.textContent = t('uninstallProgressTitle');
+    el.uninstallBarFill.style.width = '0%';
+    el.uninstallBar.setAttribute('aria-valuenow', '0');
+    el.uninstallStep.textContent = '';
+    if (el.uninstallNotice) el.uninstallNotice.hidden = false;
+    el.uninstallError.hidden = true;
+    el.uninstallErrorText.textContent = '';
+    el.uninstallProgressActions.hidden = true;
+    el.uninstallClose.disabled = false;
+    el.uninstallCancel.disabled = false;
+    el.uninstallConfirm.disabled = false;
+  }
+
+  function finishUninstall(progress) {
+    stopUninstallPoll();
+    ui.uninstallRunning = false;
+    ui.uninstallPollInFlight = false;
+    ui.uninstallProgress = progress;
+    setUninstallProgressView(progress);
+    if (progress && (progress.error || progress.phase === 'error')) {
+      toast(t('uninstallError') + ': ' + (progress.error || progress.detail || ''));
+    } else {
+      toast((progress && progress.warning) || t('uninstallDone'));
+    }
+    render();
+  }
+
+  function pollUninstallProgress() {
+    if (!ui.uninstallRunning || ui.uninstallPollInFlight) return;
+    ui.uninstallPollInFlight = true;
+    request('POST', '/api/action', { action: 'uninstall_progress' }, function (err, data) {
+      ui.uninstallPollInFlight = false;
+      if (!ui.uninstallRunning) return;
+      if (err) return;
+      if (!data || data.ok === false) {
+        finishUninstall({ phase: 'error', pct: 0, detail: '', done: true, error: (data && data.error) || t('netError') });
+        return;
+      }
+      var p = data.uninstallProgress;
+      if (!p) return;
+      ui.uninstallProgress = p;
+      setUninstallProgressView(p);
+      if (p.done || p.error || p.phase === 'error') finishUninstall(p);
+    });
+  }
+
+  function startUninstallPoll() {
+    stopUninstallPoll();
+    ui.uninstallPollTimer = setInterval(pollUninstallProgress, 500);
+    pollUninstallProgress();
   }
 
   /* ------------------------------------------------------------------ render */
@@ -227,7 +348,7 @@
     el.backupWarning.classList.toggle('hidden', !!srv.modifiedApplied);
     el.restoreBtn.disabled = !can;
     el.updateBtn.disabled = !can;
-    el.uninstallBtn.disabled = !srv.backupExists;
+    el.uninstallBtn.disabled = !srv.backupExists || ui.uninstallRunning;
     el.cooldownRange.disabled = !can || hz90;
     el.cooldownInput.disabled = !can || hz90;
     if (el.cooldownUp) el.cooldownUp.disabled = !can || hz90;
@@ -260,6 +381,9 @@
       : '';
     if (el.versionNote) el.versionNote.textContent = 'v' + (srv.version || '0.2.1') + ' · by 无色之羽';
     if (el.backupPathNote) el.backupPathNote.textContent = t('backupPathLabel').replace('{p}', srv.backupPath || '~/.local/share/umeframe-quick-panel-backup');
+    if (ui.uninstallProgress && (ui.uninstallProgress.error || ui.uninstallProgress.phase === 'error')) {
+      el.uninstallProgressTitle.textContent = t('uninstallError');
+    }
 
     /* per-hand capability note */
     var note = shadow.getElementById('perHandNote');
@@ -395,6 +519,10 @@
       noBackupWarning: $('noBackupWarning'),
       restoreBackdrop: $('restoreBackdrop'), restoreClose: $('restoreClose'), restoreCancel: $('restoreCancel'), restoreConfirm: $('restoreConfirm'),
       updateBtn: $('updateBtn'), uninstallBtn: $('uninstallBtn'), uninstallBackdrop: $('uninstallBackdrop'), uninstallClose: $('uninstallClose'), uninstallCancel: $('uninstallCancel'), uninstallConfirm: $('uninstallConfirm'),
+      uninstallWarning: $('uninstallWarning'), uninstallActions: $('uninstallActions'), uninstallProgress: $('uninstallProgress'),
+      uninstallProgressTitle: $('uninstallProgressTitle'), uninstallBar: $('uninstallBar'), uninstallBarFill: $('uninstallBarFill'),
+      uninstallStep: $('uninstallStep'), uninstallNotice: $('uninstallNotice'), uninstallError: $('uninstallError'), uninstallErrorText: $('uninstallErrorText'),
+      uninstallProgressActions: $('uninstallProgressActions'), uninstallDismiss: $('uninstallDismiss'),
       damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
       residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
       versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
@@ -574,21 +702,42 @@
       });
     });
     el.uninstallBtn.addEventListener('click', function () {
-      if (!srv || !srv.backupExists) return;
+      if (!srv || !srv.backupExists || ui.uninstallRunning) return;
+      resetUninstallModal();
       el.uninstallBackdrop.classList.add('show');
     });
-    function closeUninstall() { el.uninstallBackdrop.classList.remove('show'); }
+    function closeUninstall() {
+      if (ui.uninstallRunning) return;
+      el.uninstallBackdrop.classList.remove('show');
+      resetUninstallModal();
+    }
     el.uninstallClose.addEventListener('click', closeUninstall);
     el.uninstallCancel.addEventListener('click', closeUninstall);
     el.uninstallBackdrop.addEventListener('click', function (e) { if (e.target === el.uninstallBackdrop) closeUninstall(); });
+    if (el.uninstallDismiss) el.uninstallDismiss.addEventListener('click', closeUninstall);
     el.uninstallConfirm.addEventListener('click', function () {
-      closeUninstall();
-      act('uninstall', null, function (err, data) {
-        if (!err && data && data.ok) {
-          el.settingsBackdrop.classList.remove('show');
-          toast(data.warning || t('uninstallDone'));
-          el.closedOverlay.classList.add('show');
+      if (ui.uninstallRunning) return;
+      el.settingsBackdrop.classList.remove('show');
+      ui.uninstallRunning = true;
+      ui.uninstallPollInFlight = false;
+      ui.uninstallProgress = { phase: 'stopping_injector', pct: 0, detail: '', done: false, error: null };
+      setUninstallProgressView(ui.uninstallProgress);
+      request('POST', '/api/action', { action: 'uninstall' }, function (err, data) {
+        if (!ui.uninstallRunning) return;
+        if (err || !data || data.ok === false) {
+          finishUninstall({ phase: 'error', pct: 0, detail: '', done: true,
+            error: (data && data.error) || (err && err.message) || t('netError') });
+          return;
         }
+        if (data.uninstallProgress) {
+          ui.uninstallProgress = data.uninstallProgress;
+          setUninstallProgressView(data.uninstallProgress);
+          if (data.uninstallProgress.done || data.uninstallProgress.error || data.uninstallProgress.phase === 'error') {
+            finishUninstall(data.uninstallProgress);
+            return;
+          }
+        }
+        startUninstallPoll();
       });
     });
 
@@ -925,12 +1074,16 @@
     if (!el) return;
     ['settingsBackdrop', 'restoreBackdrop', 'uninstallBackdrop', 'riskBackdrop', 'bothOffBackdrop',
      'residualBackdrop', 'damagedBackdrop', 'versionBackdrop'].forEach(function (k) {
+      if (k === 'uninstallBackdrop' && ui.uninstallRunning) return;
       if (el[k]) el[k].classList.remove('show');
     });
   }
 
   function syncBlockingModals() {
     if (!el || !srv) return;
+    if (ui.uninstallRunning && el.uninstallBackdrop) {
+      el.uninstallBackdrop.classList.add('show');
+    }
     if (srv.residual) {
       el.residualBackdrop.classList.add('show');
     } else if (srv.damaged) {

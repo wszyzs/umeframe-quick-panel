@@ -1,7 +1,7 @@
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
 
-当前版本：**0.5.0**
+当前版本：**0.6.0**
 
 在 Steam Frame 的快速设置菜单（QAM）底栏 `?` 右侧加一个手追标签：摄像头手追开关、强制手追、单侧永久开关、屏蔽手柄输入、防卡保护、备份/还原、语言同步、更新渠道。不修改 `/opt/steamvr`、`/etc` 等系统文件。
 
@@ -35,7 +35,7 @@
 
 - **注入**：守护进程经 GamepadUI CEF 调试端口（≈8081）向所有 `valve.steam.gamepadui.barpopup` 页注入前端；克隆 `?` 标签插到其后，在 `#qam-scroll` 里挂自己的 wrapper + Shadow DOM 面板；`fht-qam-*` 独立前缀、幂等重注入、QAM 重绘自动补回，不碰风扇面板。
 - **状态与备份**：面板只调本机 `127.0.0.1:17872` API；守护进程是唯一改文件者。修改 UmeFrame 文件前先“修改并备份原配置”（文件 + SHA-256 清单 → 独立备份目录）；还原/卸载按哈希校验恢复。若 UmeFrame 在备份后已升级，还原/卸载会跳过备份中的语言/设置资源，只恢复配置文件，避免旧版界面文件覆盖新版；marker 只在真正改过文件后写。
-- **单手补丁**（用户目录源码重编）：v0.5.0 用 [`apply_qp.py`](device/patch/apply_qp.py) 统一应用 `device/patch/quick-panel.patch`（`--check` 只检查，`--generate PRISTINE MODIFIED` 由维护者重建补丁）；旧分步脚本已弃用。驱动 `driver_fht.cpp` 加 `controllers_with_hands_left/right`、`hand_off_left/right`、`force-hold-role`（强制侧手丢失时保持角色、不闪手柄射线）、角色切换防抖（同一侧 20 秒内切换超过 2 次后，手柄放下需连续静置 4 秒手才接管，避免来回抖到 SteamVR ~180 次上限导致输入/指针失效）与串流事件；tracker `trackerd.cpp` 加 `hand_off_left/right`、`hand_force_left/right` 并入暂停/强制掩码，被禁侧不做 finder/跟踪/输出（CPU/NPU 通用）。驱动与 tracker 必须同时具备补丁能力；若处于新旧混合/半打补丁状态，面板通过 `tracker_supports_handoff()` 等二进制探测识别后自动退回全局 `controllers_with_hands` 控制，并清理残留的单侧键。详见 [`device/patch/README.md`](device/patch/README.md)。
+- **单手补丁**（用户目录源码重编）：v0.6.0 用 [`apply_qp.py`](device/patch/apply_qp.py) 统一应用 `device/patch/quick-panel.patch`（`--check` 只检查，`--generate PRISTINE MODIFIED` 由维护者重建补丁）；旧分步脚本已弃用。驱动 `driver_fht.cpp` 加 `controllers_with_hands_left/right`、`hand_off_left/right`、`force-hold-role`（强制侧手丢失时保持角色、不闪手柄射线）、角色切换防抖（同一侧 20 秒内切换超过 2 次后，手柄放下需连续静置 4 秒手才接管，避免来回抖到 SteamVR ~180 次上限导致输入/指针失效）与串流事件；tracker `trackerd.cpp` 加 `hand_off_left/right`、`hand_force_left/right` 并入暂停/强制掩码，被禁侧不做 finder/跟踪/输出（CPU/NPU 通用）。驱动与 tracker 必须同时具备补丁能力；若处于新旧混合/半打补丁状态，面板通过 `tracker_supports_handoff()` 等二进制探测识别后自动退回全局 `controllers_with_hands` 控制，并清理残留的单侧键。详见 [`device/patch/README.md`](device/patch/README.md)。
 - **找手加速**：默认关闭，需在设置中手动开启。开启后点强制左/右/双手时 daemon 写 `find-events.fifo`，tracker 1.5 秒内对指定侧把查找间隔降到 60 ms、复核 60 ms、取消 half-rate 隔帧并临时忽略“控制器在手暂停”；该侧有手柄位置时优先靠近手柄 0.45 m 内的检测候选（没有手柄就按原顺序）；1.5 秒没确认到手则进入延长阶段，以 100 ms 间隔继续查找（最多到 4.5 秒上限），确认到手即停。
 - **串流自动挂起/恢复**：Frame 驱动在 PC 串流开始/结束时写 `stream.state` + `stream-events.fifo`；daemon 挂起强制/永久开启（保存快照，驱动键回到手柄优先）并在串流结束后原样恢复；串流期间这两个操作在后端被拒绝。
 - **防卡保护（仅 Frame 事件）**：daemon 启动 + `busctl --user monitor` 收到 Frame 的 `steamvr.service ActiveState → active` 时执行：双永久开启复位；`fast_hands=90` 时调官方 `fast_hands.sh set 60`。不轮询，面板关闭时不读 UmeFrame 文件。
@@ -60,7 +60,7 @@ cd ~/umeframe-quick-panel
 sh install.sh
 ```
 
-`install.sh` 会把程序装到 `~/.local/share/umeframe-quick-panel/`，注册并启动用户服务 `fht-qam.service`。
+`install.sh` 会把程序装到 `~/.local/share/umeframe-quick-panel/`，注册并启动用户服务 `fht-qam.service`。支持 `--yes`、`--quiet`（非交互）和 `--framely`（注册 unit 但不启用开机自启）。
 
 ### UmeFrame 源码补丁（可选，单侧功能需要）
 
@@ -72,6 +72,13 @@ python3 device/patch/apply_qp.py ~/UmeFrame-latest-NPU-ready/source
 ```
 
 旧的 `apply_find_boost.py`、`apply_perhand.py`、`apply_tracker_handoff.py` 等分步脚本已弃用，全部变更已并入 `device/patch/quick-panel.patch`。编译安装、混合补丁回退与回滚见 [`device/patch/README.md`](device/patch/README.md)。
+
+### Framely 插件
+
+- 通过官方 `.framely` 插件包安装时，安装 hook 调用 `sh install.sh --framely --yes --quiet`：安装 `fht-qam.service` 并启动当前会话，但不执行 `systemctl --user enable`，重启后由 Framely 插件启用状态决定是否启动；普通 `sh install.sh` 行为不变。
+- 在 Framely 中关闭插件开关等价于**还原备份并停止 `fht-qam`**：优先调用 `POST /api/action {"action":"restore_fresh"}`，服务不可用时调用 `python3 fht_qamd.py --restore-only`；还原后清除 marker、重置面板设置为默认值。重新启用时从全新初始状态开始。
+- 在 Framely 中卸载会调用本项目的分阶段卸载流程（`uninstall` 后轮询 `uninstall_progress`），保留卸载进度 UI 与红色错误警告；没有备份的全新安装也会继续清理并报告警告。
+- `device/patch/apply_qp.py` 仍是可选手动步骤，Framely 安装 hook 不会自动应用源码补丁。
 
 ## 卸载 / 诊断
 

@@ -1,7 +1,31 @@
 #!/bin/sh
 # Install UmeFrame Quick Panel for the current user (no sudo, no system files).
-# Usage: sh install.sh
+# Usage: sh install.sh [--yes] [--quiet] [--framely]
 set -eu
+
+FRAMELY=0
+QUIET=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --yes|-y) ;;
+        --quiet|-q) QUIET=1 ;;
+        --framely) FRAMELY=1 ;;
+        -h|--help)
+            echo "Usage: sh install.sh [--yes] [--quiet] [--framely]"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            echo "Usage: sh install.sh [--yes] [--quiet] [--framely]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+say() {
+    [ "$QUIET" = 1 ] || echo "$@"
+}
 
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 DEVICE="$SRC_DIR/device"
@@ -14,7 +38,7 @@ PY=$(command -v python3 || true)
 [ -n "$PY" ] || PY=/usr/bin/python3
 [ -x "$PY" ] || { echo "python3 not found"; exit 1; }
 
-echo "[1/5] Copying files to $INSTALL_DIR"
+say "[1/5] Copying files to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR/lang" "$CFG_DIR" "$UNIT_DIR"
 cp "$DEVICE/fht_qamd.py" "$INSTALL_DIR/fht_qamd.py"
 cp "$DEVICE/fht_qam.js" "$INSTALL_DIR/fht_qam.js"
@@ -23,18 +47,23 @@ rm -rf "$INSTALL_DIR/lang"
 cp -a "$DEVICE/lang" "$INSTALL_DIR/lang"
 chmod 755 "$INSTALL_DIR/fht_qamd.py"
 
-echo "[2/5] Installing user service"
+say "[2/5] Installing user service"
 sed -e "s|@PY@|$PY|g" -e "s|@INSTALL@|$INSTALL_DIR|g" \
     "$DEVICE/fht-qam.service.in" > "$UNIT_DIR/fht-qam.service"
 
-echo "[3/5] Reloading user systemd"
+say "[3/5] Reloading user systemd"
 systemctl --user daemon-reload
 
-echo "[4/5] Starting service"
-systemctl --user enable fht-qam.service >/dev/null 2>&1 || true
+if [ "$FRAMELY" = 1 ]; then
+    say "[4/5] Starting service (Framely-managed; autostart disabled)"
+    systemctl --user disable fht-qam.service >/dev/null 2>&1 || true
+else
+    say "[4/5] Starting service"
+    systemctl --user enable fht-qam.service >/dev/null 2>&1 || true
+fi
 systemctl --user restart fht-qam.service
 
-echo "[5/5] Waiting for the daemon's local API"
+say "[5/5] Waiting for the daemon's local API"
 i=0
 while [ $i -lt 20 ]; do
     if "$PY" - "$PORT" <<'EOF' >/dev/null 2>&1
@@ -42,14 +71,14 @@ import json, sys, urllib.request
 urllib.request.urlopen("http://127.0.0.1:%s/health" % sys.argv[1], timeout=1).read()
 EOF
     then
-        echo "OK: UmeFrame Quick Panel daemon is up on 127.0.0.1:$PORT"
-        echo "QAM: open the Quick Access Menu and look for the hand tab right of '?'."
-        echo "If SteamVR was already running and the tab is missing, restart SteamVR."
-        echo "Log: $CFG_DIR/qam.log"
+        say "OK: UmeFrame Quick Panel daemon is up on 127.0.0.1:$PORT"
+        say "QAM: open the Quick Access Menu and look for the hand tab right of '?'."
+        say "If SteamVR was already running and the tab is missing, restart SteamVR."
+        say "Log: $CFG_DIR/qam.log"
         exit 0
     fi
     i=$((i + 1))
     sleep 0.5
 done
-echo "Daemon did not answer on port $PORT; check: journalctl --user -u fht-qam.service -n 50 --no-pager"
+echo "Daemon did not answer on port $PORT; check: journalctl --user -u fht-qam.service -n 50 --no-pager" >&2
 exit 1

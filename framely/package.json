@@ -1,0 +1,9 @@
+{
+  "name": "@umeframe/quick-panel-framely",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@framely/sdk": "0.4.0"
+  }
+}

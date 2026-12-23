@@ -1,4 +1,6 @@
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -83,6 +85,15 @@ class PanelTest(unittest.TestCase):
         payload = {"action": action}
         payload.update(kw)
         return self.panel.action(payload)
+
+    def wait_uninstall(self, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            progress = self.panel.uninstall_progress()
+            if progress and (progress.get("done") or progress.get("error")) and not self.panel._uninstall_active:
+                return progress
+            time.sleep(0.02)
+        self.fail("uninstall did not finish: %r" % (self.panel.uninstall_progress(),))
 
     # ---------- tests
     def test_gate_and_backup(self):
@@ -252,9 +263,60 @@ class PanelTest(unittest.TestCase):
         self.assertTrue((self.panel.backup / "manifest.json").is_file())
         self.assertTrue(self.panel.marker_present())
 
+    def test_uninstall_reports_staged_progress(self):
+        self.apply()
+        self.do("set_master", on=False)
+        self.panel.uninstall_stage_delay = 0.02
+        stop_event = threading.Event()
+        self.panel.injector_stop_event = stop_event
+        seen = []
+        real_set_progress = self.panel._set_uninstall_progress
+
+        def record_progress(phase, pct, detail, done=False, error=None, warning=None):
+            result = real_set_progress(phase, pct, detail, done=done, error=error, warning=warning)
+            seen.append((phase, pct, detail, done, error))
+            return result
+
+        with mock.patch.object(self.panel, "_set_uninstall_progress", side_effect=record_progress), \
+                mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
+            r = self.do("uninstall")
+            self.assertTrue(r["ok"], r)
+            self.assertTrue(r["started"])
+            progress = self.wait_uninstall()
+
+        self.assertEqual(
+            [(phase, pct) for phase, pct, _, _, _ in seen],
+            [
+                ("stopping_injector", 10),
+                ("restoring_files", 40),
+                ("cleaning_config", 60),
+                ("removing_service", 80),
+                ("done", 100),
+            ],
+        )
+        self.assertTrue(stop_event.is_set())
+        spawn.assert_called_once()
+        self.assertEqual(progress["phase"], "done")
+        self.assertEqual(progress["pct"], 100)
+        self.assertTrue(progress["done"])
+        self.assertIsNone(progress["error"])
+        self.assertFalse(self.panel.state()["modifiedApplied"])
+        self.assertFalse(self.panel.marker_present())
+        self.assertTrue(self.panel.read_enabled())
+        self.assertNotIn("hand_off_left", self.driver())
+        self.assertNotIn("hand_off_left", self.conf())
+        self.assertIn("controllers_with_hands = true", self.driver())
+        self.assertIn("# keep this comment", self.conf())
+
+        polled = self.do("uninstall_progress")
+        self.assertTrue(polled["ok"], polled)
+        self.assertEqual(polled["uninstallProgress"]["phase"], "done")
+        self.assertEqual(polled["state"]["uninstallProgress"]["pct"], 100)
+
     def test_uninstall_restore_failure_aborts_before_backup_removal(self):
         self.apply()
         self.do("set_master", on=False)
+        self.panel.uninstall_stage_delay = 0
         real_atomic_write = fht_qamd.atomic_write_bytes
 
         def fail_driver_txt(path, data, mode=None):
@@ -265,10 +327,104 @@ class PanelTest(unittest.TestCase):
         with mock.patch.object(fht_qamd, "atomic_write_bytes", side_effect=fail_driver_txt), \
                 mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
             r = self.do("uninstall")
-        self.assertFalse(r["ok"])
+            self.assertTrue(r["ok"], r)
+            self.assertTrue(r["started"])
+            progress = self.wait_uninstall()
+        self.assertEqual(progress["phase"], "error")
+        self.assertEqual(progress["pct"], 40)
+        self.assertTrue(progress["done"])
+        self.assertIn("restore failed; uninstall aborted", progress["error"])
         spawn.assert_not_called()
         self.assertTrue(self.panel.state()["modifiedApplied"])
         self.assertTrue((self.panel.backup / "manifest.json").is_file())
+        self.assertTrue(self.panel.marker_present())
+
+    def test_uninstall_without_backup_warns_and_cleans_up(self):
+        unit = self.home / ".config/systemd/user/fht-qam.service"
+        write(unit, "[Unit]\nDescription=test\n")
+        self.panel.uninstall_stage_delay = 0
+        with mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
+            r = self.do("uninstall")
+            self.assertTrue(r["ok"], r)
+            self.assertTrue(r["started"])
+            progress = self.wait_uninstall()
+        spawn.assert_called_once()
+        self.assertEqual(progress["phase"], "done")
+        self.assertEqual(progress["pct"], 100)
+        self.assertTrue(progress["done"])
+        self.assertIsNone(progress["error"])
+        self.assertEqual(progress["warning"], fht_qamd.UNINSTALL_NO_BACKUP_WARNING)
+        self.assertFalse(self.install.exists())
+        self.assertFalse(self.panel.qp_cfg.exists())
+        self.assertFalse(self.panel.backup.exists())
+        self.assertTrue(unit.exists())  # helper stops the active unit before removing it
+
+    def test_uninstall_reports_done_after_resource_cleanup(self):
+        self.apply()
+        unit = self.home / ".config/systemd/user/fht-qam.service"
+        write(unit, "[Unit]\nDescription=test\n")
+        self.panel.uninstall_stage_delay = 0
+        state = {"spawned": False, "done_checked": False}
+
+        def spawn():
+            state["spawned"] = True
+
+        real_set_progress = self.panel._set_uninstall_progress
+
+        def record_progress(phase, pct, detail, done=False, error=None, warning=None):
+            if phase == "done":
+                state["done_checked"] = True
+                self.assertTrue(state["spawned"])
+                self.assertFalse(self.install.exists())
+                self.assertFalse(self.panel.qp_cfg.exists())
+                self.assertFalse(self.panel.backup.exists())
+                self.assertTrue(unit.exists())
+            return real_set_progress(phase, pct, detail, done=done, error=error, warning=warning)
+
+        with mock.patch.object(self.panel, "_spawn_self_removal", side_effect=spawn), \
+                mock.patch.object(self.panel, "_set_uninstall_progress", side_effect=record_progress):
+            self.assertTrue(self.do("uninstall")["ok"])
+            progress = self.wait_uninstall()
+        self.assertEqual(progress["phase"], "done")
+        self.assertTrue(state["spawned"])
+        self.assertTrue(state["done_checked"])
+
+    def test_uninstall_cleanup_failure_keeps_backup_and_marker(self):
+        self.apply()
+        self.do("set_master", on=False)
+        self.panel.uninstall_stage_delay = 0
+        real_remove = self.panel._remove_owned_tree
+
+        def fail_config(path):
+            if Path(path).resolve() == self.panel.qp_cfg.resolve():
+                raise OSError("simulated cleanup failure")
+            return real_remove(path)
+
+        with mock.patch.object(self.panel, "_remove_owned_tree", side_effect=fail_config), \
+                mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
+            r = self.do("uninstall")
+            self.assertTrue(r["ok"], r)
+            progress = self.wait_uninstall()
+        self.assertEqual(progress["phase"], "error")
+        self.assertIn("cleanup failed", progress["error"])
+        spawn.assert_not_called()
+        self.assertTrue((self.panel.backup / "manifest.json").is_file())
+        self.assertTrue(self.panel.marker_present())
+
+    def test_self_removal_orders_stop_before_unit_removal(self):
+        unit = self.home / ".config/systemd/user/fht-qam.service"
+        write(unit, "[Unit]\nDescription=test\n")
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_UNINSTALL": "0"}), \
+                mock.patch.object(fht_qamd.subprocess, "run") as runner:
+            runner.return_value = mock.Mock(returncode=0)
+            self.panel._spawn_self_removal()
+        runner.assert_called_once()
+        cmd = runner.call_args[0][0]
+        self.assertEqual(cmd[0], "systemd-run")
+        script = cmd[-1]
+        self.assertLess(script.index("stop fht-qam.service"), script.index("rm -f"))
+        self.assertLess(script.index("rm -f"), script.index("daemon-reload"))
+        self.assertIn("fht-qam.service", script)
 
     def test_restore_rejects_tampered_backup(self):
         self.apply()
@@ -279,6 +435,98 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertFalse(self.panel.read_enabled())  # live file untouched
         self.assertTrue(self.panel.state()["modifiedApplied"])
+
+    def test_restore_fresh_resets_settings_for_next_start(self):
+        driver_before = self.driver()
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.do("set_protection", disabled=True)
+        self.do("set_find_boost", on=True)
+        self.do("set_lang", lang="zh")
+        self.do("set_perm_off", side="left", on=True)
+        self.assertTrue(self.panel.marker_present())
+
+        r = self.do("restore_fresh")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["restored"])
+        self.assertEqual(self.driver(), driver_before)
+        self.assertIn("# keep this comment", self.conf())
+        self.assertFalse(self.panel.marker_present())
+        self.assertTrue(self.panel.backup_exists())
+
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        st = restarted.build_state()
+        self.assertEqual(st["cooldownMs"], fht_qamd.DEFAULT_COOLDOWN_MS)
+        self.assertFalse(st["protectionDisabled"])
+        self.assertFalse(st["findBoost"])
+        self.assertFalse(st["permanentOffLeft"])
+        self.assertFalse(st["modifiedApplied"])
+        self.assertEqual(st["lang"], "en")
+        restarted.on_start()
+        self.assertEqual(self.driver(), driver_before)
+        self.assertIn("# keep this comment", self.conf())
+
+        repeat = restarted.action({"action": "restore_fresh"})
+        self.assertTrue(repeat["ok"], repeat)
+        self.assertFalse(repeat["restored"])
+
+    def test_restore_fresh_handles_lost_state_and_residual_marker(self):
+        driver_before = self.driver()
+        self.apply()
+        self.do("set_master", on=False)
+        self.do("set_perm_off", side="left", on=True)
+        self.panel.state_file.unlink()
+        self.panel._state = None
+        self.panel.load_state()
+        self.assertTrue(self.panel.marker_present())
+        self.assertTrue(self.panel.build_state()["residual"])
+
+        r = self.do("restore_fresh")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["restored"])
+        self.assertTrue(self.panel.read_enabled())
+        self.assertEqual(self.driver(), driver_before)
+        self.assertFalse(self.panel.marker_present())
+
+    def test_restore_fresh_detects_live_drift_without_marker(self):
+        self.apply()
+        self.do("set_master", on=False)
+        self.panel.marker.unlink()
+        self.panel.state_file.unlink()
+        self.panel._state = None
+        self.panel.load_state()
+        self.assertFalse(self.panel.marker_present())
+
+        r = self.do("restore_fresh")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["restored"])
+        self.assertTrue(self.panel.read_enabled())
+
+    def test_restore_only_cli_restores_with_daemon_dead(self):
+        driver_before = self.driver()
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.do("set_protection", disabled=True)
+        self.do("set_lang", lang="zh")
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fht_qamd.main(["--restore-only", "--home", str(self.home)])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn("restored", out.getvalue())
+        self.assertIn("# keep this comment", self.conf())
+        self.assertTrue(self.panel.read_enabled())
+        self.assertEqual(self.driver(), driver_before)
+        self.assertFalse(self.panel.marker_present())
+
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        st = restarted.build_state()
+        self.assertEqual(st["cooldownMs"], fht_qamd.DEFAULT_COOLDOWN_MS)
+        self.assertFalse(st["protectionDisabled"])
+        self.assertEqual(st["lang"], "en")
+        self.assertFalse(st["modifiedApplied"])
 
     def test_lang_sync_zh_and_en(self):
         self.apply()

@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UmeFrame Quick Panel · 卸载进度演示</title>
+<style>
+  :root{
+    --bg:#06080c;--device:#0a0d12;--panel:#10141b;--panel-2:#151b24;--card:#141a23;
+    --line:#222b38;--line-strong:#334156;--text:#eef3fa;--muted:#93a0b4;--dim:#6d7a8d;
+    --blue:#1f9cff;--blue-2:#1479d6;--green:#39d58a;--red:#ff5c5c;--red-bg:#2a1216;--red-line:#7a2a33;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html,body{height:100%;margin:0}
+  body{
+    background:radial-gradient(1100px 760px at 50% 0%,#0e1520 0%,var(--bg) 72%);
+    color:var(--text);font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto;
+  }
+  button{font:inherit}
+  .demo{width:min(1040px,100%);display:grid;grid-template-columns:minmax(240px,1fr) 540px;gap:34px;align-items:center}
+  .intro h1{margin:0 0 12px;font-size:32px;line-height:1.12;letter-spacing:.3px}
+  .intro p{margin:10px 0;color:var(--muted);font-size:16px;line-height:1.65}
+  .intro code{color:#9fd2ff;background:#111c29;border:1px solid #26384e;border-radius:7px;padding:2px 6px}
+  .demo-tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:22px}
+  .toggle{
+    display:inline-flex;align-items:center;gap:9px;padding:9px 13px;border-radius:12px;
+    border:1px solid var(--line-strong);background:#121a25;color:#d5deec;font-size:14px;cursor:pointer;
+  }
+  .toggle input{accent-color:var(--red);width:17px;height:17px;margin:0}
+  .lang-btn{
+    padding:9px 14px;border-radius:12px;border:1px solid #34445a;background:#172231;color:#cbd7e8;
+    font-size:14px;cursor:pointer;transition:background .15s,border-color .15s;
+  }
+  .lang-btn:hover{background:#1e2c40;border-color:#4a6788}
+  .device{
+    width:540px;max-width:100%;height:760px;max-height:calc(100vh - 48px);background:var(--device);
+    border:1px solid #18212d;border-radius:30px;padding:18px;display:flex;flex-direction:column;
+    box-shadow:0 40px 110px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .panel{
+    flex:1;min-height:0;background:var(--panel);border:1px solid #1f2836;border-radius:20px;
+    display:flex;flex-direction:column;overflow:hidden;
+  }
+  .panel-head{padding:20px 24px 14px;display:flex;align-items:flex-start;justify-content:space-between;gap:16px;border-bottom:1px solid #1b2431}
+  .title{font-size:25px;font-weight:800;line-height:1.15}
+  .subtitle{margin-top:3px;color:var(--muted);font-size:14px;font-weight:600}
+  .badge{padding:5px 10px;border-radius:999px;background:#122238;border:1px solid #2b537d;color:#9fd2ff;font-size:12px;font-weight:700}
+  .panel-body{flex:1;min-height:0;overflow:auto;padding:18px 24px 22px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 0;border-bottom:1px solid #1b2431}
+  .row-label{font-size:17px;font-weight:600;color:#dbe4f1}
+  .switch{position:relative;width:62px;height:34px;border-radius:17px;background:#2c3545;flex:0 0 auto}
+  .switch::after{content:"";position:absolute;top:4px;left:4px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+  .switch.on{background:var(--blue)}
+  .switch.on::after{left:32px}
+  .status-card{margin:16px 0 4px;padding:14px 16px;border-radius:16px;background:var(--card);border:1px solid #222d3d}
+  .status-card small{display:block;color:var(--dim);font-size:13px;margin-bottom:7px}
+  .status-line{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 10px rgba(57,213,138,.6)}
+  .footer{margin-top:24px;padding-top:18px;border-top:1px solid #1b2431}
+  .foot-title{font-size:18px;font-weight:700;margin-bottom:8px}
+  .note{font-size:13px;line-height:1.55;color:var(--dim);margin-bottom:13px}
+  .primary{
+    width:100%;height:52px;border-radius:14px;border:1px solid #4d94d8;
+    background:linear-gradient(180deg,#2377c9,#195f9f);color:#fff;font-size:18px;font-weight:700;cursor:pointer;
+    transition:filter .15s,opacity .15s,transform .1s;
+  }
+  .primary:hover:not(:disabled){filter:brightness(1.1)}
+  .primary:active:not(:disabled){transform:scale(.99)}
+  .primary.danger{background:linear-gradient(180deg,#6d2635,#4a1720);border-color:#9d3747;color:#ffd6d6}
+  .primary.danger:hover:not(:disabled){filter:brightness(1.14)}
+  .secondary{
+    width:100%;height:48px;border-radius:14px;border:1px solid #34445a;background:#172231;
+    color:#cbd7e8;font-size:16px;font-weight:600;cursor:pointer;margin-top:10px;
+  }
+  .secondary:hover{background:#1e2c40}
+  .uninstall-view{padding:22px 24px 24px;display:flex;flex-direction:column;min-height:100%}
+  .uninstall-title{font-size:23px;font-weight:800;line-height:1.3;margin:0 0 18px}
+  .bar{height:14px;border-radius:14px;background:#121a25;border:1px solid #2a3a50;overflow:hidden;position:relative}
+  .bar-fill{
+    height:100%;width:0%;border-radius:14px;background:linear-gradient(90deg,#1f9cff,#6ac6ff);
+    transition:width .42s cubic-bezier(.22,1,.36,1);position:relative;overflow:hidden;
+  }
+  .bar-fill::after{
+    content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 20%,rgba(255,255,255,.32) 50%,transparent 80%);
+    transform:translateX(-100%);animation:shine 1.4s linear infinite;
+  }
+  .done .bar-fill{background:linear-gradient(90deg,#1eab69,#55e39f)}
+  .error .bar-fill{background:linear-gradient(90deg,#ff5c5c,#ff9a9a)}
+  .error .bar-fill::after,.done .bar-fill::after{animation:none;display:none}
+  @keyframes shine{to{transform:translateX(100%)}}
+  .step-line{margin-top:14px;min-height:28px;font-size:17px;line-height:1.45;color:#cbd7e8;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .pct{color:#9fd2ff;font-weight:800;font-variant-numeric:tabular-nums}
+  .progress-notice{
+    margin-top:14px;padding:13px 15px;border-radius:14px;
+    background:#2a1216;border:1px solid #7a2a33;
+    color:#ff6b6b;font-size:18px;font-weight:800;line-height:1.55;
+  }
+  .error .step-line{color:#ffb3b3}
+  .done .step-line{color:#9ceac2}
+  .steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:20px;padding:13px 14px;border-radius:14px;background:#0d131c;border:1px solid #1e2a3a}
+  .step-pill{padding:5px 9px;border-radius:8px;font-size:12px;font-weight:700;color:#69788d;background:#131c28;border:1px solid #223043;white-space:nowrap}
+  .step-pill.active{color:#d9ecff;background:#153457;border-color:#3d76b2;box-shadow:0 0 14px rgba(31,156,255,.25)}
+  .step-pill.complete{color:#a7efca;background:#123124;border-color:#2c6c4c}
+  .step-pill.failed{color:#ffc4c4;background:#36161c;border-color:#8a3340}
+  .step-arrow{color:#39485c;font-size:12px}
+  .error-box{
+    margin-top:18px;padding:14px 16px;border-radius:14px;background:var(--red-bg);border:1px solid var(--red-line);
+    color:#ffc4c4;font-size:15px;line-height:1.55;
+  }
+  .error-box strong{display:block;margin-bottom:4px;color:#ff8f8f;font-size:16px}
+  .hint{margin-top:6px;color:#d6a1a7;font-size:13px}
+  .completion-box{
+    margin-top:18px;padding:14px 16px;border-radius:14px;background:#102a20;border:1px solid #2b6a4d;
+    color:#a9efcb;font-size:15px;line-height:1.55;
+  }
+  .uninstall-actions{margin-top:auto;padding-top:24px}
+  .toast{
+    position:fixed;left:50%;bottom:34px;transform:translate(-50%,14px);opacity:0;pointer-events:none;z-index:20;
+    background:#162233;border:1px solid #35506f;color:#e9f2ff;padding:13px 20px;border-radius:14px;
+    font-size:15px;max-width:82vw;text-align:center;transition:opacity .2s,transform .2s;
+  }
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .toast.error{background:#35161d;border-color:#8a3340;color:#ffd3d3}
+  @media (max-width:900px){
+    .demo{grid-template-columns:1fr;justify-items:center}
+    .intro{max-width:540px;text-align:left}
+    .device{height:680px;max-height:none}
+  }
+</style>
+</head>
+<body>
+<div class="demo">
+  <section class="intro">
+    <h1 data-zh="卸载进度界面演示" data-en="Uninstall progress demo">卸载进度界面演示</h1>
+    <p data-zh="这是 UmeFrame Quick Panel 卸载流程的独立预览。点击右侧“卸载”按钮查看分阶段进度条、实时步骤和错误处理。" data-en="Standalone preview of the UmeFrame Quick Panel uninstall flow. Click Uninstall to see the staged progress bar, live steps, and error handling.">这是 UmeFrame Quick Panel 卸载流程的独立预览。点击右侧“卸载”按钮查看分阶段进度条、实时步骤和错误处理。</p>
+    <p data-zh="勾选“模拟失败”后，流程会在还原文件阶段失败，并保留备份。" data-en="Enable “Simulate failure” to fail at the restore step while keeping the backup.">勾选“模拟失败”后，流程会在还原文件阶段失败，并保留备份。</p>
+    <div class="demo-tools">
+      <label class="toggle">
+        <input type="checkbox" id="simFail">
+        <span data-zh="模拟失败" data-en="Simulate failure">模拟失败</span>
+      </label>
+      <button class="lang-btn" id="langToggle" type="button">English</button>
+    </div>
+  </section>
+
+  <main class="device">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="title">UmeFrame Quick Panel</div>
+          <div class="subtitle" data-zh="手追控制 · 本地演示" data-en="Hand tracking controls · local demo">手追控制 · 本地演示</div>
+        </div>
+        <span class="badge">v0.6.0</span>
+      </div>
+
+      <div class="panel-body" id="panelMain">
+        <div class="row">
+          <span class="row-label" data-zh="摄像头手追" data-en="Camera Hand Tracking">摄像头手追</span>
+          <span class="switch on" aria-hidden="true"></span>
+        </div>
+        <div class="row">
+          <span class="row-label" data-zh="防卡保护" data-en="Anti-stuck protection">防卡保护</span>
+          <span class="switch on" aria-hidden="true"></span>
+        </div>
+        <div class="status-card">
+          <small data-zh="当前状态" data-en="Current Status">当前状态</small>
+          <div class="status-line"><span class="dot"></span><span data-zh="自动切换（UmeFrame）" data-en="Auto (UmeFrame)">自动切换（UmeFrame）</span></div>
+        </div>
+        <div class="footer">
+          <div class="foot-title" data-zh="卸载 UmeFrame 快捷面板" data-en="Uninstall UmeFrame Quick Panel">卸载 UmeFrame 快捷面板</div>
+          <div class="note" data-zh="卸载会先从备份恢复所有 UmeFrame 文件，再移除服务和插件文件。" data-en="Uninstalling restores all UmeFrame files from the backup, then removes the service and plugin files.">卸载会先从备份恢复所有 UmeFrame 文件，再移除服务和插件文件。</div>
+          <button class="primary danger" id="uninstallBtn" type="button" data-zh="卸载 UmeFrame 快捷面板" data-en="Uninstall UmeFrame Quick Panel">卸载 UmeFrame 快捷面板</button>
+        </div>
+      </div>
+
+      <div class="uninstall-view" id="uninstallView" hidden>
+        <h2 class="uninstall-title" id="uninstallTitle">umeframe-quick-panel 正在卸载…</h2>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar">
+          <div class="bar-fill" id="barFill"></div>
+        </div>
+        <div class="step-line" aria-live="polite">
+          <span id="stepText">准备中…</span>
+          <span class="pct" id="pctText">0%</span>
+        </div>
+        <div class="progress-notice" id="progressNotice" data-zh="面板将自动消失，无需重启。卸载期间请勿关闭设备或断电；重启 SteamVR/Steam 不会损坏卸载，但进度显示会消失。" data-en="The panel disappears automatically — no restart needed. Do not power off during uninstall. Restarting SteamVR/Steam won't break the uninstall, but the progress display will disappear.">面板将自动消失，无需重启。卸载期间请勿关闭设备或断电；重启 SteamVR/Steam 不会损坏卸载，但进度显示会消失。</div>
+        <div class="steps" id="steps"></div>
+        <div class="error-box" id="errorBox" hidden>
+          <strong data-zh="卸载失败：还原文件失败" data-en="Uninstall failed: restore failed">卸载失败：还原文件失败</strong>
+          <div data-zh="无法从备份恢复原文件，卸载已中止。备份已保留，可关闭后重试。" data-en="Could not restore original files from the backup, so uninstall was aborted. The backup was kept; you can retry.">无法从备份恢复原文件，卸载已中止。备份已保留，可关闭后重试。</div>
+          <div class="hint" data-zh="备份已保留 · 未移除服务或插件文件" data-en="Backup kept · service and plugin files were not removed">备份已保留 · 未移除服务或插件文件</div>
+        </div>
+        <div class="completion-box" id="completionBox" hidden data-zh="卸载完成：UmeFrame 文件已恢复，服务和插件文件已移除，备份已清理。" data-en="Uninstall complete: UmeFrame files restored, service and plugin files removed, and backup cleaned up.">卸载完成：UmeFrame 文件已恢复，服务和插件文件已移除，备份已清理。</div>
+        <div class="uninstall-actions">
+          <button class="primary" id="resetBtn" type="button" data-zh="返回面板" data-en="Back to panel">返回面板</button>
+          <button class="secondary" id="retryBtn" type="button" data-zh="重试卸载" data-en="Retry uninstall" hidden>重试卸载</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+  var lang = 'zh';
+  var toastTimer = null;
+  var running = false;
+  var stageIndex = 0;
+  var stages = [
+    { key: 'stopping', zh: '停止注入', en: 'Stopping injector', pct: 10, delay: 650 },
+    { key: 'restoring', zh: '还原文件', en: 'Restoring files', pct: 40, delay: 900 },
+    { key: 'cleaning', zh: '清理配置', en: 'Cleaning config', pct: 60, delay: 700 },
+    { key: 'removing', zh: '移除服务', en: 'Removing service', pct: 80, delay: 750 },
+    { key: 'done', zh: '完成', en: 'Complete', pct: 100, delay: 550 }
+  ];
+  var stepDetail = {
+    stopping: { zh: '正在停止注入并移除标签页…', en: 'Stopping injector and removing tab…' },
+    restoring: { zh: '正在从备份还原文件…', en: 'Restoring files from backup…' },
+    cleaning: { zh: '正在清理配置键…', en: 'Cleaning configuration keys…' },
+    removing: { zh: '正在移除服务和插件文件…', en: 'Removing service and plugin files…' },
+    done: { zh: '卸载完成', en: 'Uninstall complete' },
+    error: { zh: '还原文件失败，卸载已中止（备份已保留）', en: 'Restore failed; uninstall aborted (backup kept)' }
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var panelMain = $('panelMain');
+  var view = $('uninstallView');
+  var title = $('uninstallTitle');
+  var bar = $('bar');
+  var barFill = $('barFill');
+  var stepText = $('stepText');
+  var pctText = $('pctText');
+  var progressNotice = $('progressNotice');
+  var stepsEl = $('steps');
+  var errorBox = $('errorBox');
+  var completionBox = $('completionBox');
+  var retryBtn = $('retryBtn');
+  var toastEl = $('toast');
+  var simFail = $('simFail');
+  var seq = 0;
+
+  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function toast(msg, isError) {
+    toastEl.textContent = msg;
+    toastEl.classList.toggle('error', !!isError);
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2600);
+  }
+  function applyLang() {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-zh][data-en]').forEach(function (node) {
+      node.textContent = node.getAttribute('data-' + lang);
+    });
+    $('langToggle').textContent = lang === 'zh' ? 'English' : '中文';
+    if (!running) renderProgress(stageIndex, currentMode(), Number(bar.getAttribute('aria-valuenow')) || 0);
+  }
+  function currentMode() {
+    if (view.classList.contains('error')) return 'error';
+    if (view.classList.contains('done')) return 'done';
+    return view.classList.contains('running') ? 'running' : 'idle';
+  }
+  function renderSteps(activeIndex, mode) {
+    var html = '';
+    stages.forEach(function (stage, index) {
+      var cls = 'step-pill';
+      if (mode === 'error' && index === activeIndex) cls += ' failed';
+      else if (mode === 'done' || index < activeIndex) cls += ' complete';
+      else if (mode === 'running' && index === activeIndex) cls += ' active';
+      html += '<span class="' + cls + '">' + (index + 1) + '. ' + stage[lang] + '</span>';
+      if (index < stages.length - 1) html += '<span class="step-arrow">→</span>';
+    });
+    stepsEl.innerHTML = html;
+  }
+  function renderProgress(index, mode, pct) {
+    var stage = stages[Math.min(index, stages.length - 1)];
+    var detailKey = mode === 'error' ? 'error' : stage.key;
+    pct = mode === 'idle' ? 0 : pct;
+    title.textContent = mode === 'error'
+      ? (lang === 'zh' ? '卸载失败' : 'Uninstall failed')
+      : (mode === 'done'
+        ? (lang === 'zh' ? '卸载完成' : 'Uninstall complete')
+        : (lang === 'zh' ? 'umeframe-quick-panel 正在卸载…' : 'Uninstalling…'));
+    stepText.textContent = stepDetail[detailKey][lang];
+    pctText.textContent = pct + '%';
+    bar.setAttribute('aria-valuenow', String(pct));
+    barFill.style.width = pct + '%';
+    progressNotice.hidden = mode === 'error' || mode === 'done';
+    view.classList.toggle('error', mode === 'error');
+    view.classList.toggle('done', mode === 'done');
+    view.classList.toggle('running', mode === 'running');
+    renderSteps(index, mode);
+  }
+  function resetDemo() {
+    running = false;
+    stageIndex = 0;
+    view.hidden = true;
+    panelMain.hidden = false;
+    errorBox.hidden = true;
+    completionBox.hidden = true;
+    retryBtn.hidden = true;
+    view.classList.remove('error', 'done', 'running');
+  }
+  async function runUninstall(failThisRun) {
+    if (running) return;
+    running = true;
+    panelMain.hidden = true;
+    view.hidden = false;
+    errorBox.hidden = true;
+    completionBox.hidden = true;
+    retryBtn.hidden = true;
+    var myRun = ++seq;
+    for (var i = 0; i < stages.length; i++) {
+      if (myRun !== seq) return;
+      stageIndex = i;
+      renderProgress(i, 'running', stages[i].pct);
+      await sleep(stages[i].delay);
+      if (myRun !== seq) return;
+      if (failThisRun && stages[i].key === 'restoring') {
+        running = false;
+        renderProgress(i, 'error', stages[i].pct);
+        errorBox.hidden = false;
+        retryBtn.hidden = false;
+        toast(lang === 'zh' ? '卸载失败：还原文件失败，备份已保留' : 'Uninstall failed: restore failed, backup kept', true);
+        return;
+      }
+    }
+    running = false;
+    stageIndex = stages.length - 1;
+    renderProgress(stageIndex, 'done', 100);
+    completionBox.hidden = false;
+    toast(lang === 'zh' ? '已卸载并恢复所有 UmeFrame 文件' : 'Uninstalled and restored all UmeFrame files', false);
+  }
+
+  $('uninstallBtn').addEventListener('click', function () {
+    runUninstall(simFail.checked);
+  });
+  $('resetBtn').addEventListener('click', function () { seq += 1; resetDemo(); });
+  retryBtn.addEventListener('click', function () {
+    simFail.checked = false;
+    resetDemo();
+    runUninstall(false);
+  });
+  $('langToggle').addEventListener('click', function () {
+    lang = lang === 'zh' ? 'en' : 'zh';
+    applyLang();
+  });
+  applyLang();
+})();
+</script>
+</body>
+</html>

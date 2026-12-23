@@ -1,0 +1,169 @@
+"""Unit tests for framely hook scripts (mocked systemctl / HTTP / subprocess)."""
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+HOOKS = HERE.parent / "framely" / "hooks"
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+hook_common = load_module("hook_common", HOOKS / "hook_common.py")
+uninstall_hook = load_module("uninstall_hook", HOOKS / "uninstall_hook.py")
+sys.path.insert(0, str(HERE.parent / "framely"))
+backend = load_module("framely_backend", HERE.parent / "framely" / "backend.py")
+
+
+class RestoreFreshTests(unittest.TestCase):
+    def test_daemon_up_uses_api(self):
+        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": True, "restored": True}) as action:
+            result = hook_common.restore_fresh()
+            action.assert_called_once_with("restore_fresh")
+        self.assertTrue(result["ok"])
+
+    def test_daemon_dead_falls_back_to_restore_only(self):
+        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": False, "error": "conn refused"}), \
+             mock.patch.object(hook_common, "DAEMON") as daemon, \
+             mock.patch.object(hook_common, "run") as runner:
+            daemon.is_file.return_value = True
+            runner.return_value = mock.Mock(returncode=0)
+            result = hook_common.restore_fresh()
+            args = runner.call_args[0][0]
+            self.assertIn("--restore-only", args)
+        self.assertTrue(result["ok"])
+
+    def test_daemon_dead_and_no_script_fails_cleanly(self):
+        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": False}), \
+             mock.patch.object(hook_common, "DAEMON", Path("/nonexistent/fht_qamd.py")):
+            result = hook_common.restore_fresh()
+        self.assertFalse(result["ok"])
+
+
+class BackendHookTests(unittest.TestCase):
+    def test_on_start_starts_service(self):
+        with mock.patch.object(backend, "systemctl") as ctl:
+            ctl.return_value = mock.Mock(returncode=0)
+            result = backend.install_daemon({})
+            ctl.assert_called_once_with("start", backend.SERVICE)
+        self.assertTrue(result["started"])
+
+    def test_on_start_failure_raises(self):
+        with mock.patch.object(backend, "systemctl") as ctl:
+            ctl.return_value = mock.Mock(returncode=1, stderr="failed")
+            with self.assertRaises(RuntimeError):
+                backend.install_daemon({})
+
+    def test_on_stop_restores_then_stops(self):
+        calls = []
+        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": True, "restored": True}), \
+             mock.patch.object(backend, "systemctl", side_effect=lambda *a: calls.append(a) or mock.Mock(returncode=0)):
+            result = backend.stop_daemon({})
+        self.assertEqual(calls, [("stop", hook_common.SERVICE)])
+        self.assertTrue(result["restored"])
+
+    def test_on_stop_restore_failure_stops_nothing(self):
+        """Restore failure must still stop the service (finally), then raise."""
+        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": False, "error": "boom"}), \
+             mock.patch.object(backend, "systemctl") as ctl:
+            ctl.return_value = mock.Mock(returncode=0)
+            with self.assertRaises(RuntimeError):
+                backend.stop_daemon({})
+            ctl.assert_called_once_with("stop", backend.SERVICE)
+
+
+class UninstallHookTests(unittest.TestCase):
+    def test_success_polls_done_then_waits_inactive(self):
+        stages = [
+            {"phase": "stopping_injector", "done": False},
+            {"phase": "removing_service", "done": False},
+            {"phase": "done", "done": True},
+        ]
+        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True, "started": True}), \
+             mock.patch.object(hook_common, "uninstall_progress", side_effect=stages), \
+             mock.patch.object(hook_common.time, "sleep"), \
+             mock.patch.object(uninstall_hook, "process_running", return_value=False), \
+             mock.patch.object(uninstall_hook, "wait_service_inactive", return_value=True) as wait:
+            code = uninstall_hook.main()
+            wait.assert_called_once()
+        self.assertEqual(code, 0)
+
+    def test_uninstall_error_returns_nonzero(self):
+        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
+             mock.patch.object(hook_common, "uninstall_progress",
+                               return_value={"phase": "restoring_files", "done": True, "error": "restore failed"}), \
+             mock.patch.object(hook_common.time, "sleep"), \
+             mock.patch.object(uninstall_hook, "wait_service_inactive") as wait:
+            code = uninstall_hook.main()
+            wait.assert_not_called()
+        self.assertEqual(code, 1)
+
+    def test_service_never_inactive_returns_nonzero(self):
+        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
+             mock.patch.object(hook_common, "uninstall_progress",
+                               return_value={"phase": "done", "done": True}), \
+             mock.patch.object(hook_common.time, "sleep"), \
+             mock.patch.object(uninstall_hook, "wait_service_inactive", return_value=False):
+            code = uninstall_hook.main()
+        self.assertEqual(code, 1)
+
+    def test_uninstall_request_fails(self):
+        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": False, "error": "no daemon"}):
+            code = uninstall_hook.main()
+        self.assertEqual(code, 1)
+
+
+class DeadlineTests(unittest.TestCase):
+    def test_budget_raises_after_expiry(self):
+        with mock.patch.object(hook_common, "deadline_remaining", return_value=0.0):
+            with self.assertRaises(TimeoutError):
+                hook_common.budget(4)
+
+    def test_budget_clamps_to_remaining(self):
+        with mock.patch.object(hook_common, "deadline_remaining", return_value=1.5):
+            self.assertEqual(hook_common.budget(4), 1.5)
+
+    def test_slow_response_total_within_deadline(self):
+        """Simulate slow daemon + slow systemctl; total wall time ≤ 12 s."""
+        import time as _time
+        start = _time.monotonic()
+        def slow_daemon(action, timeout=None):
+            _time.sleep(0.4)
+            return {"ok": False, "error": "simulated timeout"}
+        def slow_systemctl(*args, **kwargs):
+            _time.sleep(0.4)
+            return mock.Mock(returncode=0)
+        with mock.patch.object(hook_common, "daemon_action", side_effect=slow_daemon), \
+             mock.patch.object(hook_common, "run", side_effect=slow_systemctl), \
+             mock.patch.object(hook_common, "DAEMON") as daemon, \
+             mock.patch.object(hook_common.time, "sleep"):
+            daemon.is_file.return_value = True
+            hook_common.restore_fresh()
+        elapsed = _time.monotonic() - start
+        self.assertLess(elapsed, hook_common.HOOK_DEADLINE, "hook exceeded shared deadline")
+
+
+class ManifestTests(unittest.TestCase):
+    def test_manifest_fields_and_hooks(self):
+        manifest = json.loads((HERE.parent / "framely" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["apiVersion"], 1)
+        self.assertTrue(manifest["backend"]["autostart"])
+        self.assertEqual(manifest["lifecycle"]["onInstall"]["entry"], "hooks/install.sh")
+        self.assertEqual(manifest["lifecycle"]["onUninstall"]["entry"], "hooks/uninstall.sh")
+        self.assertTrue(manifest["lifecycle"]["onStart"])
+        self.assertTrue(manifest["lifecycle"]["onStop"])
+        self.assertLessEqual(manifest["lifecycle"]["timeoutSeconds"], 15)
+
+
+if __name__ == "__main__":
+    unittest.main()

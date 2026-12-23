@@ -1,7 +1,7 @@
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
 
-Current version: **0.5.0**
+Current version: **0.6.0**
 
 Adds a hand-tracking tab to the right of `?` in Steam Frame's Quick Access Menu (QAM): camera hand-tracking switch, Force Left/Right/Both, per-side permanent switches, controller lockout, anti-stuck protection, backup/restore, language sync, update channels. No system files (`/opt/steamvr`, `/etc`, …) are modified.
 
@@ -35,7 +35,7 @@ Adds a hand-tracking tab to the right of `?` in Steam Frame's Quick Access Menu 
 
 - **Injection**: the daemon connects to CEF debug port ≈8081 on every `valve.steam.gamepadui.barpopup` page, clones the `?` tab, inserts `#fht-qam-tab` after it and mounts a Shadow DOM panel in its own wrapper; `fht-qam-*` prefix, idempotent re-injection, repairs QAM re-renders, leaves the fan panel alone.
 - **State/backup**: the panel only calls `127.0.0.1:17872`; the daemon is the only writer. Before modifying UmeFrame files the user must back them up (files + SHA-256 manifest → separate backup dir); restore/uninstall verify hashes. If UmeFrame was upgraded after the backup, restore/uninstall skips the backed-up language/settings assets and restores only the configuration files so old UI files cannot overwrite the newer UmeFrame; marker only after real changes.
-- **Single-hand patches** (rebuilt from user-owned source): v0.5.0 applies `device/patch/quick-panel.patch` through [`apply_qp.py`](device/patch/apply_qp.py) (`--check` verifies only; `--generate PRISTINE MODIFIED` regenerates the patch for maintainers); the old step scripts are deprecated. Driver `driver_fht.cpp` adds `controllers_with_hands_left/right`, `hand_off_left/right`, `force-hold-role` (a forced side keeps its role while the hand is lost, no controller-pointer flicker), adaptive role-change debounce (after more than 2 changes on one side in 20 s, the hand waits 4 s after the controller is put down, avoiding SteamVR's ~180-change input limit) and stream events; tracker `trackerd.cpp` adds `hand_off_left/right` and `hand_force_left/right` into the pause/force masks (a disabled side gets no finder, tracking or output; CPU/NPU alike). Driver and tracker must both provide the patch capabilities; if a mixed or half-patched installation is detected through probes such as `tracker_supports_handoff()`, the panel automatically falls back to global `controllers_with_hands` control and clears stale per-hand keys. See [`device/patch/README.md`](device/patch/README.md).
+- **Single-hand patches** (rebuilt from user-owned source): v0.6.0 applies `device/patch/quick-panel.patch` through [`apply_qp.py`](device/patch/apply_qp.py) (`--check` verifies only; `--generate PRISTINE MODIFIED` regenerates the patch for maintainers); the old step scripts are deprecated. Driver `driver_fht.cpp` adds `controllers_with_hands_left/right`, `hand_off_left/right`, `force-hold-role` (a forced side keeps its role while the hand is lost, no controller-pointer flicker), adaptive role-change debounce (after more than 2 changes on one side in 20 s, the hand waits 4 s after the controller is put down, avoiding SteamVR's ~180-change input limit) and stream events; tracker `trackerd.cpp` adds `hand_off_left/right` and `hand_force_left/right` into the pause/force masks (a disabled side gets no finder, tracking or output; CPU/NPU alike). Driver and tracker must both provide the patch capabilities; if a mixed or half-patched installation is detected through probes such as `tracker_supports_handoff()`, the panel automatically falls back to global `controllers_with_hands` control and clears stale per-hand keys. See [`device/patch/README.md`](device/patch/README.md).
 - **Find boost**: off by default; enable it manually in Settings. When enabled, Force Left/Right/Both writes `find-events.fifo`; for 1.5 s the tracker searches the boosted side every 60 ms, re-verifies rejected seeds every 60 ms, skips half-rate and ignores controller-in-hand pausing for that side; when that side's controller position is known, finder candidates within 0.45 m of it are preferred (no controller → old order); if the hand is not confirmed after 1.5 s, an extended phase searches every 100 ms until the hand is confirmed (capped at 4.5 s total), then stops immediately.
 - **PC stream suspend/restore**: the Frame driver writes `stream.state` + `stream-events.fifo` on stream start/stop; the daemon suspends Force/Permanently Enable (snapshot saved) and restores them afterwards; those actions are rejected while streaming.
 - **Anti-stuck protection (Frame events only)**: runs at daemon start and when `busctl --user monitor` sees Frame `steamvr.service ActiveState → active`: dual permanent-enable reset; `fast_hands=90` → official `fast_hands.sh set 60`. No polling; no UmeFrame file reads while the panel is closed.
@@ -60,7 +60,7 @@ cd ~/umeframe-quick-panel
 sh install.sh
 ```
 
-`install.sh` installs to `~/.local/share/umeframe-quick-panel/`, registers and starts the user service `fht-qam.service`.
+`install.sh` installs to `~/.local/share/umeframe-quick-panel/`, registers and starts the user service `fht-qam.service`. Flags: `--yes`, `--quiet` (non-interactive), and `--framely` (install the unit without enabling boot autostart).
 
 ### UmeFrame source patch (optional, required for per-hand controls)
 
@@ -72,6 +72,13 @@ python3 device/patch/apply_qp.py ~/UmeFrame-latest-NPU-ready/source
 ```
 
 The old step scripts (`apply_find_boost.py`, `apply_perhand.py`, `apply_tracker_handoff.py`, and the others) are deprecated; all changes are included in `device/patch/quick-panel.patch`. See [`device/patch/README.md`](device/patch/README.md) for build/install steps, mixed-patch fallback and rollback.
+
+### Framely plugin
+
+- Installing the official `.framely` package runs `sh install.sh --framely --yes --quiet`: it installs and starts `fht-qam.service` for the current session but does not run `systemctl --user enable`, so boot startup follows Framely's plugin state; normal `sh install.sh` behavior is unchanged.
+- Turning the plugin OFF in Framely restores the backup and stops `fht-qam`: it uses `POST /api/action {"action":"restore_fresh"}`, or `python3 fht_qamd.py --restore-only` when the daemon is stopped. Restore clears the marker and resets panel settings to defaults; re-enabling starts from a fresh state.
+- Uninstalling from Framely invokes this project's staged flow (`uninstall` + `uninstall_progress` polling), keeping the progress UI and red error banner. A fresh install with no backup still cleans up and reports a warning.
+- `device/patch/apply_qp.py` remains an opt-in manual step; the Framely install hook does not apply source patches.
 
 ## Uninstall / diagnostics
 

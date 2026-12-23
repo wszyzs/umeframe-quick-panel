@@ -25,6 +25,7 @@
     --red-line:#7a2a33;
   }
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   html,body{height:100%;margin:0}
   body{
     background:radial-gradient(1200px 800px at 50% 0%, #0d131c 0%, var(--bg) 70%);
@@ -291,6 +292,25 @@
   .secondary.ready{background:#15508a;border-color:#4b9be8;color:#fff}
   .danger{background:#4a1720;border-color:#9d3747;color:#ffd6d6}
   .danger:hover:not(:disabled){background:#641e2c}
+  .uninstall-progress{display:none;margin-top:4px}
+  .uninstall-progress.show{display:block}
+  .uninstall-progress-title{font-size:23px;font-weight:800;color:var(--text);line-height:1.35;margin:2px 0 18px}
+  .uninstall-bar{height:14px;border-radius:14px;background:#121a25;border:1px solid #2a3a50}
+  .uninstall-bar .bar-fill{background:linear-gradient(90deg,#1f9cff,#6ac6ff);transition:width .35s cubic-bezier(.22,1,.36,1)}
+  .uninstall-progress.error .uninstall-bar .bar-fill{background:linear-gradient(90deg,#ff5c5c,#ff9a9a)}
+  .uninstall-step{margin-top:14px;min-height:28px;font-size:18px;line-height:1.45;color:#cbd7e8}
+  .uninstall-step .uninstall-pct{margin-left:8px;color:#9fd2ff;font-weight:700;font-variant-numeric:tabular-nums}
+  .uninstall-notice{
+    margin-top:14px;padding:14px 16px;border-radius:14px;
+    background:var(--red-bg);border:1px solid var(--red-line);
+    color:#ff6b6b;font-size:20px;font-weight:800;line-height:1.55;
+  }
+  .uninstall-progress.error .uninstall-step{color:#ffb3b3}
+  .uninstall-error{margin-top:12px;padding:12px 14px;border-radius:12px;background:var(--red-bg);border:1px solid var(--red-line);color:#ffb3b3;font-size:16px;line-height:1.5;word-break:break-word}
+  .uninstall-error-hint{margin-top:6px;color:#d6a1a7;font-size:14px;line-height:1.45}
+  .uninstall-progress-actions{margin-top:18px}
+  .uninstall-progress-actions .primary{height:52px;font-size:20px}
+  .close:disabled{opacity:.35;cursor:not-allowed}
 
   .settings-row{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-top:20px;padding-top:18px;border-top:1px solid #1e2939}
   .settings-row .row-label{font-size:21px}
@@ -508,7 +528,7 @@
     <button class="secondary danger" id="uninstallBtn" data-i18n="uninstall">Uninstall</button>
     <div class="note-sm" data-i18n="uninstallNote">请使用软件内卸载：它会先用备份恢复所有 UmeFrame 文件并恢复原始状态；直接强制删除插件会留下未恢复的修改，导致再次使用时提示 UmeFrame 已被修改，需要重新安装 UmeFrame。</div>
     <div class="note-sm" id="backupPathNote" style="text-align:right;margin-top:16px"></div>
-    <div class="version-note" id="versionNote">v0.5.0 · by 无色之羽</div>
+    <div class="version-note" id="versionNote">v0.6.0 · by 无色之羽</div>
   </div>
 </div>
 
@@ -560,10 +580,25 @@
       <h2 id="uninstallTitle" data-i18n="uninstallTitle">卸载 UmeFrame 快捷面板</h2>
       <button class="close" id="uninstallClose" aria-label="Close">×</button>
     </div>
-    <div class="risk-text" data-i18n="uninstallWarning">警告：卸载会自动使用备份恢复所有 UmeFrame 文件（包括语言），并移除本插件。此操作不可撤销，是否继续？</div>
-    <div class="risk-actions">
+    <div class="risk-text" id="uninstallWarning" data-i18n="uninstallWarning">警告：卸载会自动使用备份恢复所有 UmeFrame 文件（包括语言），并移除本插件。此操作不可撤销，是否继续？</div>
+    <div class="risk-actions" id="uninstallActions">
       <button class="secondary" id="uninstallCancel" data-i18n="cancel">取消</button>
       <button class="primary danger" id="uninstallConfirm" data-i18n="uninstall">卸载</button>
+    </div>
+    <div class="uninstall-progress" id="uninstallProgress">
+      <div class="uninstall-progress-title" id="uninstallProgressTitle" data-i18n="uninstallProgressTitle">umeframe-quick-panel 正在卸载…</div>
+      <div class="bar uninstall-bar" id="uninstallBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Uninstall progress">
+        <div class="bar-fill" id="uninstallBarFill"></div>
+      </div>
+      <div class="uninstall-step" id="uninstallStep" aria-live="polite"></div>
+      <div class="uninstall-notice" id="uninstallNotice" data-i18n="uninstallProgressNotice">面板将自动消失，无需重启。卸载期间请勿关闭设备或断电；重启 SteamVR/Steam 不会损坏卸载，但进度显示会消失。</div>
+      <div class="uninstall-error" id="uninstallError" hidden>
+        <div id="uninstallErrorText"></div>
+        <div class="uninstall-error-hint" data-i18n="uninstallErrorHint">备份已保留。关闭此窗口可返回面板并重试。</div>
+      </div>
+      <div class="uninstall-progress-actions" id="uninstallProgressActions" hidden>
+        <button class="primary" id="uninstallDismiss" data-i18n="done">完成</button>
+      </div>
     </div>
   </div>
 </div>
@@ -768,6 +803,15 @@
       uninstallTitle: 'Uninstall UmeFrame Quick Panel',
       uninstallWarning: 'WARNING: Uninstalling will automatically restore all UmeFrame files (including language) from the backup and remove this plugin. This cannot be undone. Continue?',
       uninstallDone: 'Uninstalled and restored all UmeFrame files',
+      uninstallProgressTitle: 'Uninstalling…',
+      uninstallPhaseStopping: 'Stopping injector and removing tab',
+      uninstallPhaseRestoring: 'Restoring files from backup',
+      uninstallPhaseCleaning: 'Cleaning configuration keys',
+      uninstallPhaseRemoving: 'Removing service and plugin files',
+      uninstallPhaseDone: 'Final cleanup and backup removal complete',
+      uninstallError: 'Uninstall failed',
+      uninstallErrorHint: 'The backup was kept. Close this dialog to return to the panel and try again.',
+      uninstallProgressNotice: 'The panel disappears automatically — no restart needed. Do not power off during uninstall. Restarting SteamVR/Steam won\'t break the uninstall, but the progress display will disappear.',
       applyBackupOverwrite: 'Modified and overwrote the existing backup',
       applyBackupDone: 'Modified and backed up original config', restoreDone: 'Original config restored', restoreFailed: 'Restore failed: backup snapshot is invalid',
       cooldownSetting: 'Controller input lockout duration',
@@ -822,6 +866,15 @@
       uninstallTitle: '卸载 UmeFrame 快捷面板',
       uninstallWarning: '警告：卸载会自动使用备份恢复所有 UmeFrame 文件（包括语言），并移除本插件。此操作不可撤销，是否继续？',
       uninstallDone: '已卸载并恢复所有 UmeFrame 文件',
+      uninstallProgressTitle: 'umeframe-quick-panel 正在卸载…',
+      uninstallPhaseStopping: '正在停止注入并移除标签页',
+      uninstallPhaseRestoring: '正在从备份还原文件',
+      uninstallPhaseCleaning: '正在清理配置键',
+      uninstallPhaseRemoving: '正在移除服务和插件文件',
+      uninstallPhaseDone: '最终清理与备份移除完成',
+      uninstallError: '卸载失败',
+      uninstallErrorHint: '备份已保留。关闭此窗口可返回面板并重试。',
+      uninstallProgressNotice: '面板将自动消失，无需重启。卸载期间请勿关闭设备或断电；重启 SteamVR/Steam 不会损坏卸载，但进度显示会消失。',
       applyBackupOverwrite: '已修改并覆盖原备份文件',
       applyBackupDone: '已修改并备份原配置', restoreDone: '已还原原配置', restoreFailed: '还原失败：备份快照无效',
       cooldownSetting: '屏蔽手柄输入时长',
@@ -869,6 +922,10 @@
     noBackupWarning: $('noBackupWarning'),
     restoreBackdrop: $('restoreBackdrop'), restoreClose: $('restoreClose'), restoreCancel: $('restoreCancel'), restoreConfirm: $('restoreConfirm'),
     updateBtn: $('updateBtn'), uninstallBtn: $('uninstallBtn'), uninstallBackdrop: $('uninstallBackdrop'), uninstallClose: $('uninstallClose'), uninstallCancel: $('uninstallCancel'), uninstallConfirm: $('uninstallConfirm'),
+    uninstallWarning: $('uninstallWarning'), uninstallActions: $('uninstallActions'), uninstallProgress: $('uninstallProgress'),
+    uninstallProgressTitle: $('uninstallProgressTitle'), uninstallBar: $('uninstallBar'), uninstallBarFill: $('uninstallBarFill'),
+    uninstallStep: $('uninstallStep'), uninstallNotice: $('uninstallNotice'), uninstallError: $('uninstallError'), uninstallErrorText: $('uninstallErrorText'),
+    uninstallProgressActions: $('uninstallProgressActions'), uninstallDismiss: $('uninstallDismiss'),
     damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
     residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
     versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay')
@@ -1276,17 +1333,88 @@
   });
   el.uninstallBtn.addEventListener('click', function(){
     if (!state.backupExists) return;
+    resetUninstallDemo();
     el.uninstallBackdrop.classList.add('show');
   });
-  function closeUninstall(){ el.uninstallBackdrop.classList.remove('show'); }
+  var uninstallDemoTimer = null;
+  var uninstallDemoRunning = false;
+  var uninstallDemoSteps = [
+    ['stopping_injector', 'uninstallPhaseStopping', 10],
+    ['restoring_files', 'uninstallPhaseRestoring', 40],
+    ['cleaning_config', 'uninstallPhaseCleaning', 60],
+    ['removing_service', 'uninstallPhaseRemoving', 80],
+    ['done', 'uninstallPhaseDone', 100]
+  ];
+  function setUninstallDemoProgress(phase, phaseKey, pct, done, error){
+    var failed = phase === 'error' || !!error;
+    el.uninstallWarning.hidden = true;
+    el.uninstallActions.hidden = true;
+    el.uninstallProgress.classList.add('show');
+    el.uninstallProgress.classList.toggle('error', failed);
+    el.uninstallProgressTitle.textContent = failed ? t('uninstallError') : t('uninstallProgressTitle');
+    el.uninstallBarFill.style.width = pct + '%';
+    el.uninstallBar.setAttribute('aria-valuenow', String(pct));
+    el.uninstallStep.textContent = t(phaseKey);
+    if (!done && !failed) {
+      var pctSpan = document.createElement('span');
+      pctSpan.className = 'uninstall-pct';
+      pctSpan.textContent = pct + '%';
+      el.uninstallStep.appendChild(pctSpan);
+    }
+    el.uninstallNotice.hidden = done || failed;
+    el.uninstallError.hidden = !failed;
+    el.uninstallErrorText.textContent = failed ? (error || '') : '';
+    el.uninstallProgressActions.hidden = !done;
+    el.uninstallClose.disabled = !done;
+    el.uninstallCancel.disabled = !done;
+    el.uninstallConfirm.disabled = !done;
+  }
+  function resetUninstallDemo(){
+    if (uninstallDemoTimer) { clearTimeout(uninstallDemoTimer); uninstallDemoTimer = null; }
+    uninstallDemoRunning = false;
+    el.uninstallWarning.hidden = false;
+    el.uninstallActions.hidden = false;
+    el.uninstallProgress.classList.remove('show', 'error');
+    el.uninstallProgressTitle.textContent = t('uninstallProgressTitle');
+    el.uninstallBarFill.style.width = '0%';
+    el.uninstallBar.setAttribute('aria-valuenow', '0');
+    el.uninstallStep.textContent = '';
+    el.uninstallNotice.hidden = false;
+    el.uninstallError.hidden = true;
+    el.uninstallErrorText.textContent = '';
+    el.uninstallProgressActions.hidden = true;
+    el.uninstallClose.disabled = false;
+    el.uninstallCancel.disabled = false;
+    el.uninstallConfirm.disabled = false;
+  }
+  function closeUninstall(){
+    if (uninstallDemoRunning) return;
+    el.uninstallBackdrop.classList.remove('show');
+    resetUninstallDemo();
+  }
   el.uninstallClose.addEventListener('click', closeUninstall);
   el.uninstallCancel.addEventListener('click', closeUninstall);
   el.uninstallBackdrop.addEventListener('click', function(e){ if (e.target === el.uninstallBackdrop) closeUninstall(); });
+  el.uninstallDismiss.addEventListener('click', closeUninstall);
   el.uninstallConfirm.addEventListener('click', function(){
-    closeUninstall();
-    doRestore();
+    if (uninstallDemoRunning) return;
+    uninstallDemoRunning = true;
     el.settingsBackdrop.classList.remove('show');
-    toast(t('uninstallDone'));
+    doRestore();
+    var idx = 0;
+    function tick(){
+      var step = uninstallDemoSteps[idx];
+      var done = step[0] === 'done';
+      setUninstallDemoProgress(step[0], step[1], step[2], done, null);
+      if (done) {
+        uninstallDemoRunning = false;
+        toast(t('uninstallDone'));
+        return;
+      }
+      idx += 1;
+      uninstallDemoTimer = setTimeout(tick, 420);
+    }
+    tick();
   });
 
   /* cooldown duration */

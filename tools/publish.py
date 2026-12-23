@@ -26,7 +26,7 @@ DEFAULT_OWNER = "wszyzs"
 SKIP_DIRS = {".tmp", "dist", "__pycache__", ".git", ".deploy-lib", ".pytest_cache", "secrets", "harness"}
 SKIP_FILES = {"HANDOFF.md", "Thumbs.db", ".DS_Store", "secrets", "secret", "harness"}
 SKIP_NAME_RE = re.compile(r"(^|[._-])(secrets?|credentials?|tokens?|harness)([._-]|$)", re.I)
-ALLOWED_NEW_PREFIXES = ("device/patch/", "tests/")
+ALLOWED_NEW_PREFIXES = ("device/patch/", "tests/", "framely/", "docs/")
 API = "https://api.github.com"
 
 
@@ -108,6 +108,10 @@ def local_git_mode(path):
 
 
 def allowed_new_path(rel):
+    if rel.startswith("RELEASE_NOTES_v") and rel.endswith(".md"):
+        return True
+    if rel == "tools/uninstall_demo.html":
+        return True
     return rel == "device/patch" or rel.startswith(ALLOWED_NEW_PREFIXES)
 
 

@@ -75,7 +75,7 @@ TEMPLATE = r"""<!doctype html>
     protectionDisabled: false, force: null, perHand: true,
     master: true, service: 'running', backend: 'CDSP HMX', model: 'Meta Quest 3',
     backupSnapshot: null, residual: false, damaged: false, restartNotice: false, popupBothOff: false,
-    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.5.0', updateChannel: 'stable', updateInfo: null
+    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.6.0', updateChannel: 'stable', updateInfo: null
   };
   function snapshot() {
     S.backupSnapshot = { umeLang: S.umeLang, permanentOffLeft: S.permanentOffLeft, permanentOffRight: S.permanentOffRight,
@@ -149,7 +149,7 @@ TEMPLATE = r"""<!doctype html>
       case 'set_ignore_version_warning': { S.ignoreVersionWarning = !!p.value; return {}; }
       case 'open_umeframe': { return {}; }
       case 'set_update_channel': { S.updateChannel = p.channel === 'beta' ? 'beta' : 'stable'; S.updateInfo = null; return {}; }
-      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.5.0', available: false }; return { updateInfo: S.updateInfo }; }
+      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.6.0', available: false }; return { updateInfo: S.updateInfo }; }
       case 'update_install': { return { ok: false, error: 'preview only' }; }
       case 'ack_version_boot': { return {}; }
       default: return { ok: false, error: 'unknown action' };
