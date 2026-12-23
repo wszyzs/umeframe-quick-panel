@@ -217,6 +217,8 @@ def main():
         assert r["m"][0] >= 0 and r["m"][1] <= r["vh"] + 1, r
 
         # 3) apply backup through a real button click
+        conf_path = home / ".config" / "frame-hand-tracking" / "handtracking.conf"
+        orig_conf = conf_path.read_text(encoding="utf-8")
         cdp.ev(SR + ".getElementById('applyBtn').click()")
         wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.backupExists)" % DAEMON_PORT), 8, "backup applied")
         print("ok: Modify and Back Up works")
@@ -306,8 +308,6 @@ def main():
         print("note: umeLang after sync attempt:", cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.umeLang)" % DAEMON_PORT))
 
         # 9) restore: second-level confirmation, files restored byte-for-byte, marker cleared
-        conf_path = home / ".config" / "frame-hand-tracking" / "handtracking.conf"
-        orig_conf = conf_path.read_text(encoding="utf-8")
         cdp.ev(SR + ".getElementById('restoreBtn').click()")
         wait(lambda: cdp.ev(SR + ".getElementById('restoreBackdrop').classList.contains('show')"), 5, "restore confirm modal")
         cdp.ev(SR + ".getElementById('restoreConfirm').click()")
