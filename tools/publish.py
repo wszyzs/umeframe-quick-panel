@@ -255,21 +255,11 @@ def ensure_release(owner, commit_sha, prerelease):
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     tag = "v" + ver
     title = "UmeFrame Quick Panel " + tag
-    body = (
-        "UmeFrame Quick Panel %s\n\n"
-        "QAM tab injected into SteamVR GamepadUI (`valve.steam.gamepadui.barpopup`), user-level service, no sudo.\n\n"
-        "### Supported UmeFrame versions\n\n"
-        "- Official UmeFrame: https://github.com/zymooll/UmeFrame — bundle `VERSION` is **`v1.2.0`** (base version 1.2.0).\n"
-        "- NPU fork: https://github.com/wszyzs/UmeFrame-NPU-Temp — `VERSION` is **`1.2.0+cdsp_hmx.6d7162`**, current tag **`v1.2.0-cdsp_hmx.6d7162-qp1`**; "
-        "any **1.2.0 + suffix** (`-xxx` or `+xxx`, NPU enabled) build is supported too, e.g. `1.2.0-npu`, `1.2.0+cdsp_hmx`.\n"
-        "- Compatibility is matched with the regex `^\\s*v?1\\.2\\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\\-+]*)?\\s*$` "
-        "(anything else shows the “incompatible UmeFrame version” prompt, which can be force-enabled or silenced).\n"
-        "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
-        "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
-        "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
-        "\n\nGuided by GPT-6.3 Astra; built jointly by Qwen 4 Max, Dafeiyu v4.1 Flash 1214, and GLM-5.3; I was just staring blankly at the computer.\n\n"
-        "See README.md for install and the per-hand driver patch." % ver
-    )
+    notes_file = ROOT / ("RELEASE_NOTES_%s.md" % tag)
+    if notes_file.is_file():
+        body = notes_file.read_text(encoding="utf-8")
+    else:
+        body = _default_body(ver)
     ensure_tag_absent(owner)
     rel = req("POST", base + "/releases", {
         "tag_name": tag, "target_commitish": commit_sha, "name": title, "body": body,
@@ -298,6 +288,24 @@ def ensure_release(owner, commit_sha, prerelease):
     rel = req("PATCH", "%s/releases/%d" % (base, rel["id"]), {"draft": False, "prerelease": bool(prerelease)})[1]
     out["release"] = rel.get("html_url")
     return out
+
+
+def _default_body(ver):
+    return (
+        "UmeFrame Quick Panel %s\n\n"
+        "QAM tab injected into SteamVR GamepadUI (`valve.steam.gamepadui.barpopup`), user-level service, no sudo.\n\n"
+        "### Supported UmeFrame versions\n\n"
+        "- Official UmeFrame: https://github.com/zymooll/UmeFrame — bundle `VERSION` is **`v1.2.0`** (base version 1.2.0).\n"
+        "- NPU fork: https://github.com/wszyzs/UmeFrame-NPU-Temp — `VERSION` is **`1.2.0+cdsp_hmx.6d7162`**, current tag **`v1.2.0-cdsp_hmx.6d7162-qp1`**; "
+        "any **1.2.0 + suffix** (`-xxx` or `+xxx`, NPU enabled) build is supported too, e.g. `1.2.0-npu`, `1.2.0+cdsp_hmx`.\n"
+        "- Compatibility is matched with the regex `^\\s*v?1\\.2\\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\\-+]*)?\\s*$` "
+        "(anything else shows the “incompatible UmeFrame version” prompt, which can be force-enabled or silenced).\n"
+        "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
+        "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
+        "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
+        "\n\nGuided by GPT-6.3 Astra; built jointly by Qwen 4 Max, Dafeiyu v4.1 Flash 1214, and GLM-5.3; I was just staring blankly at the computer.\n\n"
+        "See README.md for install and the per-hand driver patch." % ver
+    )
 
 
 def get_arg(flag):
