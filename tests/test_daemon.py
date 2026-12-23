@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +49,7 @@ class PanelTest(unittest.TestCase):
               "# driver\ncontrollers_with_hands = true\nhand_off_left = 0\n")
         write(cfg / "fast_hands", "60")
         share = self.home / ".local" / "share" / "frame-hand-tracking"
+        write(share / "bin" / "fht-trackerd", "hand_off_left hand_force_left", True)
         write(share / "bin" / "fht_settings", "ENSETTINGS", True)
         write(share / "share" / "fht_settings" / "settings.rml", "EN-RML")
         write(share / "share" / "fht_settings" / "fonts" / "simhei.ttf", "EN-FONT", True)
@@ -57,6 +59,7 @@ class PanelTest(unittest.TestCase):
         os.environ["FHT_QAM_TEST_NO_UNINSTALL"] = "1"
         os.environ["FHT_QAM_UME_VERSION"] = "1.2.0"
         os.environ["FHT_QAM_DRIVER_PATH"] = str(self.install / "driver_dummy.so")
+        os.environ["FHT_QAM_TRACKER_PATH"] = str(share / "bin" / "fht-trackerd")
         self.panel = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
         self.panel.load_state()
 
@@ -193,6 +196,7 @@ class PanelTest(unittest.TestCase):
         self.do("set_perm_on", side="left", on=True)
         r = self.do("restore")
         self.assertTrue(r["ok"], r)
+        self.assertNotIn("warning", r)
         self.assertTrue(self.panel.read_enabled())  # original enabled = 1
         self.assertEqual(self.driver(), driver_before)  # driver.txt byte-identical after restore
         self.assertFalse(self.panel.marker_present())
@@ -200,6 +204,71 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(self.panel.state()["backupExists"])
         self.assertEqual(self.panel.state()["lang"], "zh")  # UI language untouched
         self.assertTrue(self.panel.build_state()["modifiedApplied"] is False)
+
+    def test_restore_skips_language_assets_after_ume_upgrade(self):
+        driver_before = self.driver()
+        conf_before = self.conf()
+        self.apply()
+        self.do("set_master", on=False)
+        self.do("set_perm_on", side="left", on=True)
+        share = self.home / ".local/share/frame-hand-tracking"
+        settings_bin = share / "bin/fht_settings"
+        settings_rml = share / "share/fht_settings/settings.rml"
+        write(settings_bin, b"UPGRADED-SETTINGS", True)
+        write(settings_rml, "UPGRADED-RML")
+        with self.assertLogs("fht-qam", level="WARNING") as logs:
+            r = self.do("restore")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["warning"], fht_qamd.RESTORE_UPGRADE_WARNING)
+        self.assertEqual(settings_bin.read_bytes(), b"UPGRADED-SETTINGS")
+        self.assertEqual(settings_rml.read_text(encoding="utf-8"), "UPGRADED-RML")
+        self.assertEqual(self.conf(), conf_before)
+        self.assertEqual(self.driver(), driver_before)
+        self.assertFalse(self.panel.state()["modifiedApplied"])
+        self.assertTrue(any("language/settings" in line for line in logs.output))
+
+    def test_restore_conf_failure_rolls_back_and_keeps_backup(self):
+        self.apply()
+        self.do("set_master", on=False)
+        self.do("set_perm_on", side="left", on=True)
+        conf_before = self.conf()
+        driver_before = self.driver()
+        fast_path = self.home / ".config/frame-hand-tracking/fast_hands"
+        write(fast_path, "90")
+        real_atomic_write = fht_qamd.atomic_write_bytes
+
+        def fail_fast_hands(path, data, mode=None):
+            if Path(path).name == "fast_hands":
+                raise OSError("simulated restore failure")
+            return real_atomic_write(path, data, mode)
+
+        with mock.patch.object(fht_qamd, "atomic_write_bytes", side_effect=fail_fast_hands):
+            r = self.do("restore")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.conf(), conf_before)
+        self.assertEqual(self.driver(), driver_before)
+        self.assertEqual(fast_path.read_text(encoding="utf-8"), "90")
+        self.assertTrue(self.panel.state()["modifiedApplied"])
+        self.assertTrue((self.panel.backup / "manifest.json").is_file())
+        self.assertTrue(self.panel.marker_present())
+
+    def test_uninstall_restore_failure_aborts_before_backup_removal(self):
+        self.apply()
+        self.do("set_master", on=False)
+        real_atomic_write = fht_qamd.atomic_write_bytes
+
+        def fail_driver_txt(path, data, mode=None):
+            if Path(path).name == "driver.txt":
+                raise OSError("simulated uninstall restore failure")
+            return real_atomic_write(path, data, mode)
+
+        with mock.patch.object(fht_qamd, "atomic_write_bytes", side_effect=fail_driver_txt), \
+                mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
+            r = self.do("uninstall")
+        self.assertFalse(r["ok"])
+        spawn.assert_not_called()
+        self.assertTrue(self.panel.state()["modifiedApplied"])
+        self.assertTrue((self.panel.backup / "manifest.json").is_file())
 
     def test_restore_rejects_tampered_backup(self):
         self.apply()
@@ -367,6 +436,51 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(self.conf(), hand_before)
 
+    def test_unpatched_tracker_patched_driver_falls_back_global(self):
+        stock_tracker = self.home / ".local/share/frame-hand-tracking/bin/fht-trackerd"
+        write(stock_tracker, "UME_TRACKERD_NO_PATCH", True)
+        os.environ["FHT_QAM_TRACKER_PATH"] = str(stock_tracker)
+
+        self.apply()
+        self.assertFalse(self.panel.build_state()["perHand"])
+        self.assertNotIn("hand_off_left", self.driver())
+        self.assertNotIn("hand_off_left", self.conf())
+
+        r = self.do("set_perm_on", side="left", on=True)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "Per-hand control needs the driver and tracker patches")
+
+        r = self.do("force", side="both")
+        self.assertTrue(r["ok"], r)
+        d = self.driver()
+        self.assertIn("controllers_with_hands = false", d)
+        self.assertNotIn("controllers_with_hands_left", d)
+        self.assertNotIn("hand_off_left", d)
+        self.assertNotIn("hand_off_left", self.conf())
+
+        driver_path = self.home / ".config/frame-hand-tracking/driver.txt"
+        write(driver_path, "# residual comment\n" + d + "hand_off_left = 1\ncontrollers_with_hands_left = false\n")
+        self.panel._end_force()
+        d = self.driver()
+        self.assertIn("# residual comment", d)
+        self.assertIn("controllers_with_hands = true", d)
+        self.assertNotIn("controllers_with_hands_left", d)
+        self.assertNotIn("hand_off_left", d)
+        before = d
+        self.panel._apply_side_keys()
+        self.assertEqual(self.driver(), before)
+
+        hand_path = self.home / ".config/frame-hand-tracking/handtracking.conf"
+        write(hand_path, self.conf() + "hand_off_left = 1\nhand_force_left = 1\n")
+        self.panel._apply_tracker_keys()
+        c = self.conf()
+        self.assertIn("# keep this comment", c)
+        for key in ("hand_off_left", "hand_off_right", "hand_force_left", "hand_force_right"):
+            self.assertIn("%s = 0" % key, c)
+        before = c
+        self.panel._apply_tracker_keys()
+        self.assertEqual(self.conf(), before)
+
 
     def test_stream_start_suspends_and_end_restores(self):
         self.apply()
@@ -444,6 +558,82 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(len(calls), n)
 
 
+    def test_force_reapply_after_expired_race(self):
+        self.apply()
+        self.do("set_cooldown", sec=1)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.panel.state()["force"]["endsAt"] = 0
+        r = self.do("force", side="right")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+        self.assertIn("hand_force_right = 1", self.conf())
+        self.assertIsNotNone(self.panel.build_state()["force"])
+
+    def test_stream_clears_and_restores_tracker_hand_force(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="both")["ok"])
+        self.do("set_perm_on", side="left", on=True)
+        self.panel.on_stream_change(True)
+        self.assertIn("hand_force_left = 0", self.conf())
+        self.assertIn("hand_force_right = 0", self.conf())
+        self.panel.on_stream_change(False)
+        self.assertIn("hand_force_left = 1", self.conf())
+        self.assertIn("hand_force_right = 0", self.conf())
+
+    def test_perm_off_priority_while_streaming(self):
+        self.apply()
+        self.do("set_perm_on", side="left", on=True)
+        self.do("set_perm_on", side="right", on=True)
+        self.panel.on_stream_change(True)
+        self.assertTrue(self.do("set_perm_off", side="left", on=True)["ok"])
+        self.assertIn("hand_off_left = 1", self.conf())
+        self.panel.on_stream_change(False)
+        st = self.panel.build_state()
+        self.assertFalse(st["permanentEnableLeft"])
+        self.assertTrue(st["permanentEnableRight"])
+        self.assertIn("hand_off_left = 1", self.conf())
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+        self.assertIn("controllers_with_hands_right = false", self.driver())
+
+    def test_cancel_force_signals_zero_mask_with_boost(self):
+        self.apply()
+        calls = []
+        self.panel._signal_find_boost = lambda mask, ms=1500: calls.append((mask, ms))
+        self.assertTrue(self.do("set_find_boost", on=True)["ok"])
+        self.do("set_cooldown", sec=5)
+        self.assertTrue(self.do("force", side="both")["ok"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        calls.clear()
+        r = self.do("cancel_force")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(calls and calls[-1][0] == 0, calls)
+        self.assertIn("controllers_with_hands_left = true", self.driver())
+        self.assertIn("controllers_with_hands_right = true", self.driver())
+
+    def test_slow_update_does_not_block_cancel(self):
+        self.apply()
+        self.do("force", side="right")
+        started, release = threading.Event(), threading.Event()
+
+        def slow_feed(url):
+            started.set()
+            release.wait(4)
+            return []
+
+        self.panel._http_json = slow_feed
+        check = threading.Thread(target=self.do, args=("check_update",))
+        check.start()
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertTrue(self.do("cancel_force")["ok"])
+            self.assertTrue(check.is_alive())
+            self.assertIn("hand_force_right = 0", self.conf())
+        finally:
+            release.set()
+            check.join(5)
+
     def test_cancel_force_ends_lockout(self):
         self.apply()
         self.do("set_cooldown", sec=30)
@@ -473,7 +663,7 @@ class PanelTest(unittest.TestCase):
         self.panel._end_force()
         self.assertTrue(self.do("set_find_boost", on=False)["ok"])
         self.assertTrue(self.do("force", side="left")["ok"])
-        self.assertEqual(calls, [(1, 1500)])  # no new signal while off
+        self.assertEqual(calls, [(1, 1500), (0, 0)])  # cancellation, then no new start while off
         self.panel._end_force()
 
     def test_force_not_cancelled_by_90hz_switch(self):
@@ -634,7 +824,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.1", "downloadUrl": "https://example.invalid/pkg.tar.gz",
             "sha256": sig, "assetName": "umeframe-quick-panel-0.2.1.tar.gz",
         }
-        self.panel._http_get = lambda url, dest: open(dest, "wb").write(pkg)
+        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
         r = self.do("update_install")
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["installedVersion"], "0.2.1")
@@ -654,7 +844,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/pkg.tar.gz",
             "sha256": "c" * 64,
         }
-        self.panel._http_get = lambda url, dest: open(dest, "wb").write(pkg)
+        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
         r = self.do("update_install")
         self.assertFalse(r["ok"])
         self.assertIn("checksum", r["error"])
@@ -670,7 +860,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/e.tar.gz",
             "sha256": hashlib.sha256(evil).hexdigest(),
         }
-        self.panel._http_get = lambda url, dest: open(dest, "wb").write(evil)
+        self.panel._http_get = lambda url, dest: dest.write_bytes(evil)
         r = self.do("update_install")
         self.assertFalse(r["ok"])
         self.assertIn("bad archive", r["error"])

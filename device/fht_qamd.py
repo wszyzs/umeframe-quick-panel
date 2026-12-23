@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -31,7 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.5.0"
 UPDATE_REPO_DEFAULT = "wszyzs/umeframe-quick-panel"
 DEFAULT_PORT = 17872
 # Supported UmeFrame versions. Base 1.2.0, with an optional suffix:
@@ -57,6 +58,8 @@ LANG_FILES = [
     ".local/share/frame-hand-tracking/share/fht_settings/settings.rml",
     ".local/share/frame-hand-tracking/share/fht_settings/fonts/simhei.ttf",
 ]
+CONF_FILES = [rel for rel in TRACKED_FILES if rel not in LANG_FILES]
+RESTORE_UPGRADE_WARNING = "UmeFrame was updated; language/settings files were not rolled back"
 
 log = logging.getLogger("fht-qam")
 
@@ -116,6 +119,16 @@ def set_conf(text: str, key: str, value: str) -> str:
             lines.append("")
         lines.append("%s = %s" % (key, value))
     return "\n".join(lines) + "\n"
+
+
+def del_conf_keys(text: str, keys) -> str:
+    """Remove active lines for `keys`; keep comments, other lines, and newlines intact."""
+    if not keys:
+        return text
+    pat = re.compile(r"^\s*(?:" + "|".join(re.escape(k) for k in keys) + r")\s*=")
+    lines = text.splitlines(keepends=True)
+    kept = [line for line in lines if not pat.match(line)]
+    return text if len(kept) == len(lines) else "".join(kept)
 
 
 def bool_text(v: bool) -> str:
@@ -470,6 +483,10 @@ class QuickPanel:
         self._state = None
         self._service_cache = (0.0, "stopped")
         self._force_wake = threading.Event()
+        self._driver_cache = {}
+        self._tracker_cache = {}
+        self._lang_hashes = {}
+        self._update_lock = threading.Lock()
 
     # ---------------- persistence
     def load_state(self) -> dict:
@@ -678,14 +695,45 @@ class QuickPanel:
             pass
         for p in cands:
             try:
-                data = p.read_bytes()
+                stamp = self._file_stamp(p)
+                if self._driver_cache.get(p, (None,))[0] != stamp:
+                    data = p.read_bytes()
+                    self._driver_cache[p] = (stamp, b"hand_off_" in data and b"controllers_with_hands_" in data)
+                if self._driver_cache[p][1]:
+                    return True
             except Exception:
                 continue
-            # The driver builds these keys as "hand_off_" + side / "controllers_with_hands_" + side,
-            # so the binary contains the prefixes, not the expanded key names.
-            if b"hand_off_" in data and b"controllers_with_hands_" in data:
-                return True
         return False
+
+    def tracker_supports_handoff(self) -> bool:
+        env = os.environ.get("FHT_QAM_TRACKER_PATH")
+        p = Path(env) if env else self.ume_share / "bin" / "fht-trackerd"
+        try:
+            stamp = self._file_stamp(p)
+            if self._tracker_cache.get(p, (None,))[0] != stamp:
+                data = p.read_bytes()
+                self._tracker_cache[p] = (
+                    stamp,
+                    b"hand_off_left" in data and b"hand_force_left" in data,
+                )
+            return self._tracker_cache[p][1]
+        except Exception:
+            return False
+
+    @staticmethod
+    def _file_stamp(path):
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def _language_hash(self, path):
+        # This cache is for display only. Restoration always verifies the backup bytes.
+        stamp = self._file_stamp(path)
+        cached = self._lang_hashes.get(path)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        digest = sha256_file(path)
+        self._lang_hashes[path] = (stamp, digest)
+        return digest
 
     def _lang_assets(self, lang) -> dict:
         """Return {rel: Path} for the plugin-shipped language assets of `lang`."""
@@ -707,7 +755,7 @@ class QuickPanel:
             if not assets:
                 continue
             try:
-                if all((self.home / rel).is_file() and sha256_file(self.home / rel) == sha256_file(src) for rel, src in assets.items()):
+                if all((self.home / rel).is_file() and self._language_hash(self.home / rel) == self._language_hash(src) for rel, src in assets.items()):
                     return lang
             except Exception:
                 continue
@@ -722,7 +770,7 @@ class QuickPanel:
                 if not e or not e.get("existed"):
                     continue
                 target = self.home / rel
-                if not target.is_file() or sha256_file(target) != e["sha256"]:
+                if not target.is_file() or self._language_hash(target) != e["sha256"]:
                     same = False
                     break
                 checked += 1
@@ -741,7 +789,7 @@ class QuickPanel:
             return None
         if not isinstance(man, dict) or not isinstance(man.get("files"), list):
             return None
-        if not isinstance(man.get("snapshot"), dict):
+        if not self._validate_snapshot(man.get("snapshot")):
             return None
         for e in man["files"]:
             if not isinstance(e, dict):
@@ -750,6 +798,8 @@ class QuickPanel:
                 return None
             if e.get("existed") and not (isinstance(e.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", e["sha256"])):
                 return None
+        if sorted(e["rel"] for e in man["files"]) != sorted(TRACKED_FILES):
+            return None
         return man
 
     def manifest_valid(self) -> bool:
@@ -811,51 +861,106 @@ class QuickPanel:
                 return False
         return snap.get("umeframeHz") in (45, 60, 90)
 
-    def restore_files(self) -> bool:
-        """Restore every tracked file from the backup. Verify first; all-or-nothing on validation."""
+    def restore_files(self):
+        """Restore configs, skipping changed language assets after an UmeFrame update.
+
+        Returns (ok, warning). Backup hashes are verified before live files are
+        touched, and config writes are rolled back if any config restore fails.
+        """
         if not self.manifest_valid():
-            return False
+            return False, None
         man = self._load_manifest()
-        # verify every backup source once more before touching live files
         staged = []
+        skipped_lang = []
         for e in man["files"]:
             rel = e["rel"]
             target = self.home / rel
-            if e["existed"]:
+            existed = e["existed"]
+            expected = e.get("sha256")
+            data = None
+            if existed:
                 bp = self.backup / "files" / rel
-                data = bp.read_bytes()
-                if hashlib.sha256(data).hexdigest() != e["sha256"]:
-                    return False
-                mode = 0o755 if rel.endswith("/fht_settings") else 0o644
-                staged.append((target, data, mode))
-            else:
-                staged.append((target, None, None))
+                try:
+                    data = bp.read_bytes()
+                except OSError as exc:
+                    log.error("restore backup read failed for %s: %s", rel, exc)
+                    return False, None
+                if hashlib.sha256(data).hexdigest() != expected:
+                    return False, None
+            try:
+                if target.exists() and not target.is_file():
+                    log.error("restore target is not a regular file: %s", target)
+                    return False, None
+                if existed:
+                    live_matches = target.is_file() and sha256_file(target) == expected
+                else:
+                    live_matches = not target.exists()
+            except OSError as exc:
+                log.error("restore live hash failed for %s: %s", rel, exc)
+                return False, None
+            if live_matches:
+                continue
+            if rel in LANG_FILES:
+                skipped_lang.append(rel)
+                continue
+            if rel not in CONF_FILES:
+                log.error("unexpected tracked restore path: %s", rel)
+                return False, None
+            mode = 0o755 if rel.endswith("/fht_settings") else 0o644
+            staged.append((target, data if existed else None, mode))
+
+        applied = []
         for target, data, mode in staged:
             try:
+                old_data = target.read_bytes() if target.is_file() else None
+                old_mode = stat.S_IMODE(target.stat().st_mode) if target.is_file() else None
                 if data is None:
                     if target.is_file():
                         target.unlink()
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     atomic_write_bytes(target, data, mode)
+                applied.append((target, old_data, old_mode))
             except Exception as exc:  # noqa: BLE001
                 log.error("restore failed for %s: %s", target, exc)
-                return False
-        return True
+                for old_target, old_data, old_mode in reversed(applied):
+                    try:
+                        if old_data is None:
+                            if old_target.is_file():
+                                old_target.unlink()
+                        else:
+                            atomic_write_bytes(old_target, old_data, old_mode)
+                    except Exception as rollback_exc:  # noqa: BLE001
+                        log.error("restore rollback failed for %s: %s", old_target, rollback_exc)
+                return False, None
+
+        if skipped_lang:
+            log.warning(
+                "UmeFrame was updated; language/settings files were not rolled back: %s",
+                ", ".join(skipped_lang),
+            )
+            return True, RESTORE_UPGRADE_WARNING
+        return True, None
 
     # ---------------- driver keys
     def _driver_path(self) -> Path:
         return self.ume_cfg / "driver.txt"
 
-    def _write_driver_keys(self, updates: dict):
+    def _write_driver_keys(self, updates: dict, removals=()):
         p = self._driver_path()
         try:
             text = p.read_text(encoding="utf-8")
-        except Exception:
+        except FileNotFoundError:
             text = ""
+        original = text
+        existing = parse_conf(text)
         for k, v in updates.items():
-            text = set_conf(text, k, v)
-        atomic_write_text(p, text, 0o644)
+            if existing.get(k) != v:
+                text = set_conf(text, k, v)
+        if removals:
+            text = del_conf_keys(text, removals)
+        if text != original:
+            atomic_write_text(p, text, 0o644)
 
     def _apply_tracker_keys(self):
         """handtracking.conf hand_off_left/right: the tracker skips that side's finder/tracking entirely."""
@@ -881,10 +986,16 @@ class QuickPanel:
         except Exception:
             return
         conf = parse_conf(text)
-        any_flag = bool(st["permanentOffLeft"] or st["permanentOffRight"] or fl or fr)
-        present = any(k in conf for k in desired)
-        if not any_flag and not present:
-            return  # never touched this file for hand_off: leave original bytes alone
+        perhand_keys = tuple(desired)
+        if not (self.driver_supports_perhand() and self.tracker_supports_handoff()):
+            if not any(k in conf for k in perhand_keys):
+                return
+            desired = {k: "0" for k in perhand_keys}
+        else:
+            any_flag = bool(st["permanentOffLeft"] or st["permanentOffRight"] or fl or fr)
+            present = any(k in conf for k in perhand_keys)
+            if not any_flag and not present:
+                return  # never touched this file for hand_off: leave original bytes alone
         if all(conf.get(k) == v for k, v in desired.items()):
             return
         for k, v in desired.items():
@@ -896,8 +1007,8 @@ class QuickPanel:
         st = self.state()
         if not self.ume_installed():
             return
-        if perhand is None:
-            perhand = self.driver_supports_perhand()
+        supported = self.driver_supports_perhand() and self.tracker_supports_handoff()
+        perhand = supported if perhand is None else (bool(perhand) and supported)
         force = st.get("force")
         force_active = bool(force and force["endsAt"] > int(time.time() * 1000))
         mode = force["mode"] if force_active else None
@@ -925,18 +1036,28 @@ class QuickPanel:
             self._write_driver_keys(upd)
         else:
             # stock driver: only the global switch is available
+            upd = {}
             if mode == "both":
-                self._write_driver_keys({"controllers_with_hands": "false"})
+                upd["controllers_with_hands"] = "false"
             elif str(conf.get("controllers_with_hands", "true")).strip().lower() != "true":
-                self._write_driver_keys({"controllers_with_hands": "true"})
+                upd["controllers_with_hands"] = "true"
+            self._write_driver_keys(
+                upd,
+                ("controllers_with_hands_left", "controllers_with_hands_right", "hand_off_left", "hand_off_right"),
+            )
 
-    def _end_force(self, clear_notice=True):
+    def _clear_force(self):
         st = self.state()
+        if st.get("force") and st.get("findBoost"):
+            self._signal_find_boost(0, 0)
         st["force"] = None
-        self.save_state()
+        self._force_wake.set()
+
+    def _end_force(self):
+        self._clear_force()
         self._apply_side_keys()
         self._apply_tracker_keys()
-        self._force_wake.set()
+        self.save_state()
 
     # ---------------- marker
     def mark(self):
@@ -1053,7 +1174,7 @@ class QuickPanel:
             "backend": backend_disp if installed else "-",
             "model": model if installed else "-",
             "compatible": compatible,
-            "perHand": self.driver_supports_perhand(),
+            "perHand": self.driver_supports_perhand() and self.tracker_supports_handoff(),
             "backupExists": backup,
             "modifiedApplied": modified,
             "markerPresent": marker,
@@ -1076,8 +1197,12 @@ class QuickPanel:
         if not isinstance(payload, dict) or not isinstance(payload.get("action"), str):
             return {"ok": False, "error": "bad request"}
         name = payload["action"]
+        if name in ("check_update", "update_install"):
+            return self._update_action(name)
         with self._lock:
             try:
+                if name in ("uninstall", "set_update_channel") and self._update_lock.locked():
+                    raise ActionError("An update is in progress")
                 fn = getattr(self, "act_" + name, None)
                 if fn is None:
                     return {"ok": False, "error": "unknown action"}
@@ -1145,7 +1270,8 @@ class QuickPanel:
         if not on:
             st["permanentEnableLeft"] = False
             st["permanentEnableRight"] = False
-            st["force"] = None
+            st["streamSuspend"] = None
+            self._clear_force()
             self._apply_side_keys()
             self._apply_tracker_keys()
         else:
@@ -1161,8 +1287,10 @@ class QuickPanel:
         tracker is not patched the FIFO does not exist and this is a silent no-op.
         """
         try:
-            fd = os.open(str(self.qp_cfg / "find-events.fifo"), os.O_WRONLY | os.O_NONBLOCK)
+            fd = os.open(str(self.qp_cfg / "find-events.fifo"), os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
             try:
+                if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                    return
                 os.write(fd, ("%d %d\n" % (mask, ms)).encode())
             finally:
                 os.close(fd)
@@ -1171,6 +1299,8 @@ class QuickPanel:
 
     def act_set_find_boost(self, payload):
         st = self.state()
+        if st["findBoost"] and not payload.get("on") and st.get("force"):
+            self._signal_find_boost(0, 0)
         st["findBoost"] = bool(payload.get("on"))
         self.save_state()
         return {}
@@ -1199,10 +1329,12 @@ class QuickPanel:
             raise ActionError("This hand is permanently disabled")
         if side == "both" and (st["permanentOffLeft"] or st["permanentOffRight"]):
             raise ActionError("This hand is permanently disabled")
-        if side != "both" and not self.driver_supports_perhand():
-            raise ActionError("Per-hand control needs the driver patch")
+        if side != "both" and not (self.driver_supports_perhand() and self.tracker_supports_handoff()):
+            raise ActionError("Per-hand control needs the driver and tracker patches")
         if st.get("force"):
-            return {}
+            if st["force"]["endsAt"] > int(time.time() * 1000):
+                return {}
+            self._end_force()
         ms = max(0, min(60000, int(st["cooldownMs"])))
         if ms <= 0:
             return {}
@@ -1224,12 +1356,20 @@ class QuickPanel:
         on = bool(payload.get("on"))
         if side not in ("left", "right"):
             raise ActionError("bad side")
-        if not self.driver_supports_perhand():
-            raise ActionError("Per-hand control needs the driver patch")
+        if not (self.driver_supports_perhand() and self.tracker_supports_handoff()):
+            raise ActionError("Per-hand control needs the driver and tracker patches")
         cap = "Left" if side == "left" else "Right"
         st["permanentOff" + cap] = on
         if on:
             st["permanentEnable" + cap] = False
+            force = st.get("force")
+            if force and force["mode"] in (side, "both"):
+                if force["mode"] == "both":
+                    force["mode"] = "right" if side == "left" else "left"
+                    if st["findBoost"]:
+                        self._signal_find_boost(0, 0)
+                else:
+                    self._clear_force()
         if st["permanentOffLeft"] and st["permanentOffRight"]:
             # both off: turn master off, reset both switches (two perm-off switches do not stay on)
             p = self.ume_cfg / "handtracking.conf"
@@ -1239,7 +1379,8 @@ class QuickPanel:
             st["permanentOffRight"] = False
             st["permanentEnableLeft"] = False
             st["permanentEnableRight"] = False
-            st["force"] = None
+            self._clear_force()
+            st["streamSuspend"] = None
             st["popupBothOff"] = True
         self._apply_side_keys()
         self._apply_tracker_keys()
@@ -1256,8 +1397,8 @@ class QuickPanel:
         on = bool(payload.get("on"))
         if side not in ("left", "right"):
             raise ActionError("bad side")
-        if not self.driver_supports_perhand():
-            raise ActionError("Per-hand control needs the driver patch")
+        if not (self.driver_supports_perhand() and self.tracker_supports_handoff()):
+            raise ActionError("Per-hand control needs the driver and tracker patches")
         cap = "Left" if side == "left" else "Right"
         if on:
             if not self.read_enabled():
@@ -1284,6 +1425,9 @@ class QuickPanel:
         if st.get("force"):
             now = int(time.time() * 1000)
             st["force"]["endsAt"] = min(st["force"]["endsAt"], now + st["cooldownMs"])
+            if not sec:
+                self._end_force()
+            self._force_wake.set()
         return {}
 
     def act_set_protection(self, payload):
@@ -1313,6 +1457,27 @@ class QuickPanel:
         return {}
 
     # ---------------- update channel (GitHub Releases) ----------------
+    def _update_action(self, name):
+        # Only the final install needs the control lock. Network waits must not delay Force expiry.
+        if not self._update_lock.acquire(blocking=False):
+            return {"ok": False, "error": "An update is in progress"}
+        try:
+            if name == "check_update":
+                result = self.act_check_update()
+            else:
+                result = self.act_update_install()
+            with self._lock:
+                if name == "check_update":
+                    self.state()["updateInfo"] = result["updateInfo"]
+                self.save_state()
+                state = self.build_state()
+                return {"ok": True, "state": state, "now": state["now"], **result}
+        except Exception as exc:
+            log.warning("update failed: %s", exc)
+            return {"ok": False, "error": str(exc), "state": self.build_state(), "now": int(time.time() * 1000)}
+        finally:
+            self._update_lock.release()
+
     def act_set_update_channel(self, payload):
         ch = payload.get("channel")
         if ch not in ("stable", "beta"):
@@ -1355,7 +1520,6 @@ class QuickPanel:
                     info["downloadUrl"] = dl
                     info["size"] = entry.get("size")
                     info["sha256"] = str(entry.get("sha256", "")).strip().lower() or None
-            st["updateInfo"] = info
             return {"updateInfo": info}
         try:
             rels = self._http_json("https://api.github.com/repos/%s/releases?per_page=30" % repo)
@@ -1402,7 +1566,6 @@ class QuickPanel:
                                 info["sha256"] = meta["sha256"].strip().lower()
                         except Exception:
                             pass
-        st["updateInfo"] = info
         return {"updateInfo": info}
 
     def act_update_install(self, payload=None):
@@ -1434,8 +1597,8 @@ class QuickPanel:
                     for m in members:
                         if not (m.isfile() or m.isdir()):
                             raise ActionError("bad archive member")
-                        name = m.name.lstrip("./")
-                        if name.startswith("/") or ".." in Path(name).parts:
+                        name = m.name.removeprefix("./")
+                        if name.startswith("/") or ".." in Path(name).parts or "\\" in name:
                             raise ActionError("bad archive path")
                         if not (name == "VERSION" or name.startswith("device/")):
                             raise ActionError("unexpected archive member: %s" % name)
@@ -1449,30 +1612,19 @@ class QuickPanel:
                 if not (src_dev / fn).is_file():
                     raise ActionError("update package is missing device/%s" % fn)
             try:
-                pkg_ver = (extract / "VERSION").read_text(encoding="utf-8").strip() if (extract / "VERSION").is_file() else ver
-            except Exception:
-                pkg_ver = ver
+                pkg_ver = (extract / "VERSION").read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError) as exc:
+                raise ActionError("missing or unreadable package version") from exc
             if pkg_ver != ver:
                 raise ActionError("package version mismatch")
-            # install: only the program files in our own install dir (state/backups are elsewhere)
-            atomic_write_bytes(self.install_dir / "fht_qamd.py", (src_dev / "fht_qamd.py").read_bytes(), 0o755)
-            atomic_write_bytes(self.install_dir / "fht_qam.js", (src_dev / "fht_qam.js").read_bytes(), 0o644)
-            if (src_dev / "lang").is_dir():
-                new_lang = self.install_dir / "lang.new"
-                old_lang = self.install_dir / "lang.old"
-                for p in (new_lang, old_lang):
-                    if p.exists():
-                        shutil.rmtree(p, ignore_errors=True)
-                shutil.copytree(str(src_dev / "lang"), str(new_lang))
-                if (self.install_dir / "lang").exists():
-                    os.replace(str(self.install_dir / "lang"), str(old_lang))
-                os.replace(str(new_lang), str(self.install_dir / "lang"))
-                shutil.rmtree(old_lang, ignore_errors=True)
-            atomic_write_text(self.install_dir / "VERSION", pkg_ver + "\n", 0o644)
+            with self._lock:
+                if self.state().get("updateInfo") != info:
+                    raise ActionError("Update selection changed")
+                self._install_files(src_dev, pkg_ver)
+                st["updateInfo"] = None
+                self.save_state()
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        st["updateInfo"] = None
-        self.save_state()
         if os.environ.get("FHT_QAM_TEST_NO_SERVICE_RESTART") != "1":
             try:
                 subprocess.Popen(["sh", "-c", "sleep 1; systemctl --user restart fht-qam.service"],
@@ -1482,19 +1634,53 @@ class QuickPanel:
                 log.warning("service restart after update failed to spawn: %s", exc)
         return {"installedVersion": pkg_ver}
 
+    def _install_files(self, src_dev, pkg_ver):
+        # Stage all assets before replacing files. Retain originals for rollback on an I/O error.
+        names = ["fht_qamd.py", "fht_qam.js"]
+        if (src_dev / "lang").is_dir():
+            names.append("lang")
+        names.append("VERSION")
+        with tempfile.TemporaryDirectory(dir=self.install_dir, prefix=".update-") as tmp:
+            stage = Path(tmp)
+            for name in names:
+                if name == "lang":
+                    shutil.copytree(src_dev / name, stage / name)
+                elif name == "VERSION":
+                    atomic_write_text(stage / name, pkg_ver + "\n")
+                else:
+                    atomic_write_bytes(stage / name, (src_dev / name).read_bytes(), 0o755 if name.endswith(".py") else 0o644)
+            replaced = []
+            try:
+                for name in names:
+                    target = self.install_dir / name
+                    old = stage / (name + ".prev")
+                    if target.exists():
+                        os.replace(target, old)
+                    replaced.append((target, old))
+                    os.replace(stage / name, target)
+            except OSError:
+                for target, old in reversed(replaced):
+                    if target.exists():
+                        os.replace(target, stage / target.name)
+                    if old.exists():
+                        os.replace(old, target)
+                raise
+
     def act_restore(self, payload=None):
         st = self.state()
         if not st["modifiedApplied"]:
             raise ActionError("nothing to restore")
         if not self.manifest_valid():
             raise ActionError("backup snapshot is invalid")
-        if not self.restore_files():
+        ok, warning = self.restore_files()
+        if not ok:
             raise ActionError("restore failed")
         snap = self._load_manifest()["snapshot"]
         if not self._validate_snapshot(snap):
             raise ActionError("backup snapshot is invalid")
         st["modifiedApplied"] = False
-        st["force"] = None
+        self._clear_force()
+        st["streamSuspend"] = None
         st["popupBothOff"] = False
         st["restartNotice"] = False
         st["umeLang"] = snap["umeLang"]
@@ -1503,20 +1689,22 @@ class QuickPanel:
         st["umeframeHz"] = snap["umeframeHz"]
         st["backupSnapshot"] = snap
         self.unmark()
-        return {}
+        return {"warning": warning} if warning else {}
 
     def act_restore_residual(self, payload=None):
         if not self.backup_exists():
             raise ActionError("no residual backup")
         if not self.manifest_valid():
             raise ActionError("backup snapshot is invalid")
-        if not self.restore_files():
+        ok, warning = self.restore_files()
+        if not ok:
             raise ActionError("restore failed")
         snap = self._load_manifest()["snapshot"]
         st = self.state()
         st["modifiedApplied"] = False
         st["backupExists"] = True
-        st["force"] = None
+        self._clear_force()
+        st["streamSuspend"] = None
         if self._validate_snapshot(snap):
             st["umeLang"] = snap["umeLang"]
             for k in ("permanentOffLeft", "permanentOffRight", "permanentEnableLeft", "permanentEnableRight"):
@@ -1525,19 +1713,26 @@ class QuickPanel:
         self.unmark()
         if self.marker_present():
             raise ActionError("UmeFrame still modified")
-        return {}
+        return {"warning": warning} if warning else {}
 
     def act_uninstall(self, payload=None):
         st = self.state()
         if not st["backupExists"]:
             raise ActionError("nothing to uninstall")
+        warning = None
         if st["modifiedApplied"]:
-            if not self.manifest_valid() or not self.restore_files():
+            if not self.manifest_valid():
                 raise ActionError("restore failed; uninstall aborted")
+            ok, warning = self.restore_files()
+            if not ok:
+                raise ActionError("restore failed; uninstall aborted")
+        self._clear_force()
+        st["modifiedApplied"] = False
+        st["streamSuspend"] = None
         self.unmark()
         self.save_state()
         self._spawn_self_removal()
-        return {}
+        return {"warning": warning} if warning else {}
 
     def _spawn_self_removal(self):
         if os.environ.get("FHT_QAM_TEST_NO_UNINSTALL") == "1":
@@ -1651,35 +1846,29 @@ class QuickPanel:
         """
         with self._lock:
             st = self.state()
-            if active:
-                if st.get("streaming"):
-                    return
-                sus = {"permanentEnableLeft": bool(st["permanentEnableLeft"]),
-                       "permanentEnableRight": bool(st["permanentEnableRight"])}
-                st["streamSuspend"] = sus if (sus["permanentEnableLeft"] or sus["permanentEnableRight"]) else None
-                st["permanentEnableLeft"] = False
-                st["permanentEnableRight"] = False
-                had_force = bool(st.get("force"))
-                st["force"] = None
-                st["streaming"] = True
-                self._apply_side_keys()
-                self.save_state()
-                log.info("PC streaming started: hand-priority controls suspended "
-                         "(permEnable saved left=%s right=%s, force cleared=%s)",
-                         sus["permanentEnableLeft"], sus["permanentEnableRight"], had_force)
-            else:
-                sus = st.get("streamSuspend") or {}
-                rl = bool(sus.get("permanentEnableLeft"))
-                rr = bool(sus.get("permanentEnableRight"))
-                st["streaming"] = False
+            if bool(st.get("streaming")) == active and (active or not st.get("streamSuspend")):
+                return
+            st["streaming"] = active
+            if not (st["modifiedApplied"] and st["backupExists"]):
                 st["streamSuspend"] = None
-                if rl:
-                    st["permanentEnableLeft"] = True
-                if rr:
-                    st["permanentEnableRight"] = True
-                self._apply_side_keys()
                 self.save_state()
-                log.info("PC streaming ended: hand-priority switches restored (left=%s right=%s)", rl, rr)
+                return
+            if active:
+                saved = {"permanentEnable" + side: st["permanentEnable" + side] for side in ("Left", "Right")}
+                st["streamSuspend"] = saved if any(saved.values()) else None
+                st["permanentEnableLeft"] = st["permanentEnableRight"] = False
+                self._clear_force()
+            else:
+                saved = st.get("streamSuspend") or {}
+                st["streamSuspend"] = None
+                enabled = self.read_enabled()
+                for side in ("Left", "Right"):
+                    key = "permanentEnable" + side
+                    st[key] = enabled and bool(saved.get(key)) and not st["permanentOff" + side]
+            self._apply_side_keys()
+            self._apply_tracker_keys()
+            self.save_state()
+            log.info("PC streaming %s; driver and tracker synchronized", "started" if active else "ended")
 
     def reconcile_stream_state(self):
         try:
@@ -1699,12 +1888,18 @@ class QuickPanel:
             self.qp_cfg.mkdir(parents=True, exist_ok=True)
             if not fifo.exists():
                 os.mkfifo(str(fifo), 0o600)
-            fd = os.open(str(fifo), os.O_RDWR)  # keeps a reader present; os.read blocks until a writer sends
+            fd = os.open(str(fifo), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.close(fd)
+                log.warning("stream event path is not a FIFO")
+                return
         except Exception as exc:  # noqa: BLE001
             log.warning("stream event FIFO unavailable: %s", exc)
             return
         buf = b""
         try:
+            with self._lock:
+                self.reconcile_stream_state()
             while not stop_event.is_set():
                 try:
                     chunk = os.read(fd, 64)
@@ -1731,17 +1926,17 @@ class QuickPanel:
     # ---------------- scheduler thread
     def scheduler(self, stop_event: threading.Event):
         while not stop_event.is_set():
-            st = self.state()
-            f = st.get("force")
-            if f and f["endsAt"] <= int(time.time() * 1000):
-                with self._lock:
-                    f2 = self.state().get("force")
-                    if f2 and f2["endsAt"] <= int(time.time() * 1000):
+            with self._lock:
+                self._force_wake.clear()
+                f = self.state().get("force")
+                delay = 2.0
+                if f:
+                    remaining = f["endsAt"] / 1000 - time.time()
+                    if remaining <= 0:
                         self._end_force()
-            # Only in-memory timestamp comparison here; no file/systemctl polling.
-            # Force creation/expiry wakes this immediately, otherwise idle 2 s.
-            self._force_wake.wait(0.25 if f else 2.0)
-            self._force_wake.clear()
+                    else:
+                        delay = min(remaining, 2.0)
+            self._force_wake.wait(delay)
 
 
 def shquote(s: str) -> str:
@@ -1866,7 +2061,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             st = self.panel.build_state()
             self._send_json(200, {"ok": True, "state": st, "now": st["now"]})
         elif path == "/health":
-            self._send_json(200, {"ok": True, "version": VERSION})
+            self._send_json(200, {"ok": True, "version": self.panel.version()})
         else:
             self._send_json(404, {"ok": False, "error": "not found"})
 

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-10';
+  var QP_VERSION = '0.5.0';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -35,11 +35,12 @@
   /* ------------------------------------------------------------------ state */
   var srv = null;
   var skew = 0;
+  var disposed = false;
   var ui = {
     armedEnableSide: null, bothPresses: 0,
     riskClicks: 0, riskRemaining: 3, riskTimer: null,
     tickTimer: null, pollTimer: null,
-    firstRunPending: false, bootStarted: false
+    firstRunPending: false, bootStarted: false, bootTimer: null
   };
 
   /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
@@ -93,12 +94,14 @@
     }
     fetch(API + path, opts).then(function (r) { return r.json(); }).then(function (data) {
       if (timer) clearTimeout(timer);
+      if (disposed) return;
       if (data && typeof data.now === 'number') skew = data.now - Date.now();
       if (data && data.state && my >= appliedSeq) { srv = data.state; appliedSeq = my; }
       if (cb) cb(null, data);
       render();
     }).catch(function (err) {
       if (timer) clearTimeout(timer);
+      if (disposed) return;
       if (cb) cb(err);
     });
   }
@@ -190,9 +193,7 @@
       btn.setAttribute('aria-pressed', String(act));
     });
 
-    var total = Math.max(1, srv.force ? srv.force.totalMs : (srv.cooldownMs || 5000));
-    el.lockBar.style.width = (shielding ? Math.min(100, rem / total * 100) : 0) + '%';
-    el.lockLabel.textContent = (rem / 1000).toFixed(1) + 's';
+    updateCountdown();
 
     var bothActive = shielding && srv.force && srv.force.mode === 'both';
     var presses = bothActive ? 3 : ui.bothPresses;
@@ -275,13 +276,21 @@
       note.parentNode.removeChild(note);
     }
 
-    if (shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
-    else if (!shielding && ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; }
+    if (active && shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
+    else if ((!shielding || !active) && ui.tickTimer) stopTick();
   }
 
+  function updateCountdown() {
+    var rem = remaining();
+    var total = Math.max(1, srv.force ? srv.force.totalMs : (srv.cooldownMs || 5000));
+    el.lockBar.style.width = Math.min(100, rem / total * 100) + '%';
+    el.lockLabel.textContent = (rem / 1000).toFixed(1) + 's';
+  }
+  function stopTick() { if (ui.tickTimer) { clearInterval(ui.tickTimer); ui.tickTimer = null; } }
   function onTick() {
-    if (remaining() > 0) { render(); return; }
-    clearInterval(ui.tickTimer); ui.tickTimer = null;
+    if (disposed || !active) { stopTick(); return; }
+    if (remaining() > 0) { updateCountdown(); return; }
+    stopTick();
     ui.bothPresses = 0;
     refresh();
   }
@@ -517,7 +526,7 @@
     el.restoreConfirm.addEventListener('click', function () {
       el.restoreBackdrop.classList.remove('show');
       act('restore', null, function (err, data) {
-        if (!err && data && data.ok) toast(t('restoreDone'));
+        if (!err && data && data.ok) toast(data.warning || t('restoreDone'));
         else if (!err) toast(t('restoreFailed'));
       });
     });
@@ -577,7 +586,7 @@
       act('uninstall', null, function (err, data) {
         if (!err && data && data.ok) {
           el.settingsBackdrop.classList.remove('show');
-          toast(t('uninstallDone'));
+          toast(data.warning || t('uninstallDone'));
           el.closedOverlay.classList.add('show');
         }
       });
@@ -670,7 +679,7 @@
       closeResidual();
       act('restore_residual', null, function (err, data) {
         if (!err && data && data.ok) {
-          toast(t('restoreDone'));
+          toast(data.warning || t('restoreDone'));
           el.settingsBackdrop.classList.add('show');
         } else {
           el.damagedBackdrop.classList.add('show');
@@ -700,10 +709,11 @@
 
   /* ------------------------------------------------------------------ boot */
   function boot() {
-    if (ui.bootStarted) return;
+    if (disposed || ui.bootStarted) return;
     ui.bootStarted = true;
     refresh(function (err) {
-      if (err || !srv) { ui.bootStarted = false; setTimeout(boot, 2000); return; }
+      if (disposed) return;
+      if (err || !srv) { ui.bootStarted = false; ui.bootTimer = setTimeout(boot, 2000); return; }
       if (srv.restartNotice) toast(t('restartNotice'));
       if (srv.popupBothOff) el.bothOffBackdrop.classList.add('show');
       act('ack_popups');
@@ -719,7 +729,7 @@
       }
       if (!srv.hasOpened) act('opened');
       if (ui.pollTimer) clearInterval(ui.pollTimer);
-      ui.pollTimer = setInterval(function () { if (active) refresh(); }, POLL_OPEN_MS);
+      ui.pollTimer = setInterval(function () { if (active && !disposed) refresh(); }, POLL_OPEN_MS);
       render();
     });
   }
@@ -933,6 +943,7 @@
 
   function hideMine(p) {
     active = false;
+    stopTick();
     closeTransientModals();
     if (p) {
       p.wrappers.forEach(function (w) {
@@ -967,7 +978,8 @@
   }
 
   /* ------------------------------------------------------------------ sync loop */
-  var observer = null, scheduled = false, syncTimer = null;
+  var observer = null, scheduled = false, syncTimer = null, syncDebounce = null;
+  function onResize() { try { if (active) applyScale(); } catch (e) {} }
 
   function sync() {
     var p = qamParts();
@@ -991,10 +1003,11 @@
   }
 
   function scheduleSync() {
-    if (scheduled) return;
+    if (scheduled || disposed) return;
     scheduled = true;
-    setTimeout(function () {
-      scheduled = false;
+    syncDebounce = setTimeout(function () {
+      scheduled = false; syncDebounce = null;
+      if (disposed) return;
       try { sync(); } catch (e) { /* never break GamepadUI */ }
     }, 80);
   }
@@ -1018,7 +1031,7 @@
     observer = new MutationObserver(scheduleSync);
     observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
     document.addEventListener('click', onTablistClick, true);
-    window.addEventListener('resize', function () { try { if (active) applyScale(); } catch (e) {} });
+    window.addEventListener('resize', onResize);
     syncTimer = setInterval(function () { try { sync(); } catch (e) {} }, 1500);
   }
 
@@ -1032,10 +1045,18 @@
     close: function () { activate(false); },
     debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl, scale: host && host._fhtScale || null }; },
     teardown: function () {
+      disposed = true;
+      stopTick();
       active = false;
+      clearInterval(ui.pollTimer);
+      clearInterval(ui.riskTimer);
+      clearTimeout(ui.bootTimer);
+      clearTimeout(syncDebounce);
+      if (el && el.toast && el.toast._tid) { clearTimeout(el.toast._tid); el.toast._tid = null; }
       if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
       if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
       try { document.removeEventListener('click', onTablistClick, true); } catch (e) {}
+      try { window.removeEventListener('resize', onResize); } catch (e) {}
       var p = qamParts();
       if (p) p.wrappers.forEach(function (w) { if (w.style.display === 'none') w.style.display = ''; });
       [PANEL_ID, TAB_ID, HOST_ID].forEach(function (id) {

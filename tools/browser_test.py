@@ -52,6 +52,7 @@ def make_home():
     write(cfg / "fast_hands", "60")
     share = home / ".local" / "share" / "frame-hand-tracking"
     write(share / "bin" / "fht_settings", "EN", True)
+    write(share / "bin" / "fht-trackerd", "hand_off_left hand_force_left", True)
     write(share / "share" / "fht_settings" / "settings.rml", "EN-RML")
     write(share / "VERSION", "UmeFrame 1.2.0\n")
     return home, install
