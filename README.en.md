@@ -5,7 +5,11 @@ Current version: **0.5.0**
 
 Adds a hand-tracking tab to the right of `?` in Steam Frame's Quick Access Menu (QAM): camera hand-tracking switch, Force Left/Right/Both, per-side permanent switches, controller lockout, anti-stuck protection, backup/restore, language sync, update channels. No system files (`/opt/steamvr`, `/etc`, …) are modified.
 
-Repo: <https://github.com/wszyzs/umeframe-quick-panel> · Downloads: <https://github.com/wszyzs/umeframe-quick-panel/releases>
+## Screenshots
+
+| Quick panel main page (Chinese) | In-headset photo |
+| :---: | :---: |
+| <img src="docs/demo-panel-zh.png" height="420" alt="Quick panel main page (Chinese)"> | <img src="docs/demo-headset.png" height="420" alt="Quick panel inside the headset"> |
 
 ## How it works
 
@@ -97,4 +101,4 @@ install.sh  uninstall.sh  diagnose.sh  VERSION
 
 ## Credits
 
-- This project was built entirely by **大肥鱼** (Dafeiyu).
+- Guided by **GPT-6.3 Astra**, this project was built jointly by **Qwen 4 Max**, **Dafeiyu v4.1 Flash 1214**, and **GLM-5.3**; I was just staring blankly at the computer.
