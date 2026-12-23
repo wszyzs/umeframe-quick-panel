@@ -472,6 +472,19 @@ class PanelTest(unittest.TestCase):
         self.panel._end_force()
         self.assertTrue(self.do("set_find_boost", on=True)["ok"])
 
+
+    def test_force_writes_hand_force_keys_for_tracker(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        hc = (self.home / ".config/frame-hand-tracking/handtracking.conf").read_text(encoding="utf-8")
+        self.assertIn("hand_force_left = 1", hc)
+        self.assertIn("hand_force_right = 0", hc)
+        self.assertTrue(self.do("cancel_force")["ok"])
+        hc = (self.home / ".config/frame-hand-tracking/handtracking.conf").read_text(encoding="utf-8")
+        self.assertIn("hand_force_left = 0", hc)
+        self.assertIn("hand_force_right = 0", hc)
+
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""
         self.apply()

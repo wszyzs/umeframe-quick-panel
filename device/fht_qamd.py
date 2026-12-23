@@ -865,16 +865,23 @@ class QuickPanel:
         if not p.is_file():
             return
         st = self.state()
+        force = st.get("force")
+        fa = bool(force and force["endsAt"] > int(time.time() * 1000))
+        mode = force["mode"] if fa else None
+        fl = (mode in ("left", "both") or st["permanentEnableLeft"]) and not st["permanentOffLeft"]
+        fr = (mode in ("right", "both") or st["permanentEnableRight"]) and not st["permanentOffRight"]
         desired = {
             "hand_off_left": "1" if st["permanentOffLeft"] else "0",
             "hand_off_right": "1" if st["permanentOffRight"] else "0",
+            "hand_force_left": "1" if fl else "0",
+            "hand_force_right": "1" if fr else "0",
         }
         try:
             text = p.read_text(encoding="utf-8")
         except Exception:
             return
         conf = parse_conf(text)
-        any_flag = bool(st["permanentOffLeft"] or st["permanentOffRight"])
+        any_flag = bool(st["permanentOffLeft"] or st["permanentOffRight"] or fl or fr)
         present = any(k in conf for k in desired)
         if not any_flag and not present:
             return  # never touched this file for hand_off: leave original bytes alone
