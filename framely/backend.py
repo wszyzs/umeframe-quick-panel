@@ -35,6 +35,8 @@ def install_daemon(context):
 def stop_daemon(context):
     """Restore backup + reset settings, then stop the service."""
     hook_common.reset_deadline()
+    if isinstance(context, dict) and context.get("reason") == "uninstall":
+        return {"deferred": "uninstall"}
     restore_error = None
     restored = False
     warning = None

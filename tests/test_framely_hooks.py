@@ -85,6 +85,16 @@ class BackendHookTests(unittest.TestCase):
                 backend.stop_daemon({})
             ctl.assert_called_once_with("stop", backend.SERVICE)
 
+    def test_on_stop_uninstall_defers_to_uninstall_hook(self):
+        with mock.patch.object(hook_common, "reset_deadline") as reset, \
+                mock.patch.object(hook_common, "restore_fresh") as restore, \
+                mock.patch.object(backend, "systemctl") as ctl:
+            result = backend.stop_daemon({"phase": "onStop", "reason": "uninstall"})
+        reset.assert_called_once()
+        restore.assert_not_called()
+        ctl.assert_not_called()
+        self.assertEqual(result, {"deferred": "uninstall"})
+
 
 class UninstallHookTests(unittest.TestCase):
     def test_success_polls_done_then_waits_inactive(self):
@@ -93,7 +103,8 @@ class UninstallHookTests(unittest.TestCase):
             {"phase": "removing_service", "done": False},
             {"phase": "done", "done": True},
         ]
-        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True, "started": True}), \
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=True), \
+             mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True, "started": True}), \
              mock.patch.object(hook_common, "uninstall_progress", side_effect=stages), \
              mock.patch.object(hook_common.time, "sleep"), \
              mock.patch.object(uninstall_hook, "process_running", return_value=False), \
@@ -103,7 +114,8 @@ class UninstallHookTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_uninstall_error_returns_nonzero(self):
-        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=True), \
+             mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
              mock.patch.object(hook_common, "uninstall_progress",
                                return_value={"phase": "restoring_files", "done": True, "error": "restore failed"}), \
              mock.patch.object(hook_common.time, "sleep"), \
@@ -113,7 +125,8 @@ class UninstallHookTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_service_never_inactive_returns_nonzero(self):
-        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=True), \
+             mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": True}), \
              mock.patch.object(hook_common, "uninstall_progress",
                                return_value={"phase": "done", "done": True}), \
              mock.patch.object(hook_common.time, "sleep"), \
@@ -122,9 +135,31 @@ class UninstallHookTests(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_uninstall_request_fails(self):
-        with mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": False, "error": "no daemon"}):
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=True), \
+                mock.patch.object(uninstall_hook, "daemon_action", return_value={"ok": False, "error": "no daemon"}):
             code = uninstall_hook.main()
         self.assertEqual(code, 1)
+
+    def test_daemon_unavailable_returns_nonzero(self):
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=False), \
+                mock.patch.object(uninstall_hook, "daemon_action") as action:
+            code = uninstall_hook.main()
+        action.assert_not_called()
+        self.assertEqual(code, 1)
+
+    def test_ensure_daemon_running_starts_stopped_service(self):
+        with mock.patch.object(hook_common, "daemon_healthy", side_effect=[False, False, True]), \
+                mock.patch.object(hook_common, "systemctl") as ctl, \
+                mock.patch.object(hook_common.time, "sleep"):
+            ctl.return_value = mock.Mock(returncode=0)
+            self.assertTrue(hook_common.ensure_daemon_running())
+        ctl.assert_called_once_with("start", hook_common.SERVICE)
+
+    def test_ensure_daemon_running_skips_start_when_healthy(self):
+        with mock.patch.object(hook_common, "daemon_healthy", return_value=True), \
+                mock.patch.object(hook_common, "systemctl") as ctl:
+            self.assertTrue(hook_common.ensure_daemon_running())
+        ctl.assert_not_called()
 
 
 class DeadlineTests(unittest.TestCase):

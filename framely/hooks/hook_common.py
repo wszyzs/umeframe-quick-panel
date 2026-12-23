@@ -83,6 +83,31 @@ def restore_fresh():
     return restore_fresh_direct()
 
 
+def daemon_healthy(timeout=1):
+    try:
+        with urllib.request.urlopen(BASE + "/health", timeout=budget(timeout)) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def ensure_daemon_running():
+    if daemon_healthy(1):
+        return True
+    try:
+        result = systemctl("start", SERVICE)
+    except Exception:
+        return False
+    if result.returncode != 0:
+        return False
+    deadline = time.monotonic() + min(4, deadline_remaining())
+    while time.monotonic() < deadline:
+        if daemon_healthy(1):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def uninstall_progress():
     try:
         with urllib.request.urlopen(BASE + "/api/state", timeout=budget(2)) as resp:

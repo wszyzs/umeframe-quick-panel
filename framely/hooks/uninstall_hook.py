@@ -5,10 +5,13 @@ import time
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 
-from hook_common import daemon_action, deadline_remaining, process_running, wait_service_inactive, wait_uninstall_done
+from hook_common import daemon_action, deadline_remaining, ensure_daemon_running, process_running, wait_service_inactive, wait_uninstall_done
 
 
 def main():
+    if not ensure_daemon_running():
+        print("fht-qam daemon unavailable for uninstall", file=sys.stderr)
+        return 1
     result = daemon_action("uninstall")
     if not result.get("ok"):
         print("uninstall request failed: %s" % result.get("error", "unknown"), file=sys.stderr)
