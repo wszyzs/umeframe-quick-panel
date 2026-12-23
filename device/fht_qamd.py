@@ -443,7 +443,7 @@ def default_state() -> dict:
         "updateInfo": None,
         "streaming": False,
         "streamSuspend": None,
-        "findBoost": True,
+        "findBoost": False,
     }
 
 
@@ -1066,7 +1066,7 @@ class QuickPanel:
             "updateInfo": st.get("updateInfo"),
             "streaming": bool(st.get("streaming")),
             "streamSuspend": st.get("streamSuspend"),
-            "findBoost": bool(st.get("findBoost", True)),
+            "findBoost": bool(st.get("findBoost", False)),
             "backupPath": str(self.backup),
         })
         return out
@@ -1211,7 +1211,7 @@ class QuickPanel:
         self._apply_tracker_keys()
         self.mark()
         mask = {"left": 1, "right": 2, "both": 3}.get(side, 0)
-        if mask and st.get("findBoost", True):
+        if mask and st.get("findBoost", False):
             self._signal_find_boost(mask, 1500)
         self._force_wake.set()
         return {}

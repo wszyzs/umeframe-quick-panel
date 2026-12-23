@@ -90,7 +90,8 @@
     "cancelLockout": "Controller lockout active · tap to end",
     "findBoostLabel": "Find boost (Force buttons)",
     "findBoostOn": "On: Force searches faster for 1.5 s (extends to 4.5 s if not found)",
-    "findBoostOff": "Off"
+    "findBoostOff": "Off (default)",
+    "findBoostRisk": "Risk: fast finding may briefly show a wrong hand shape or add tracking hitches. Off by default; only active for a short time after pressing Force."
   },
   "zh": {
     "docTitle": "摄像头手追 · UmeFrame QAM",
@@ -182,7 +183,8 @@
     "cancelLockout": "手柄屏蔽中 · 点击退出",
     "findBoostLabel": "找手加速（强制按钮）",
     "findBoostOn": "开：强制时加速找手 1.5 秒（未找到延长到 4.5 秒）",
-    "findBoostOff": "关"
+    "findBoostOff": "关（默认）",
+    "findBoostRisk": "风险提示：加速找手可能短暂显示错误手形或造成追踪卡顿，默认关闭；仅在按下强制按钮后的短时间内生效。"
   },
   "zh-Hant": {
     "docTitle": "攝影機手部追蹤 · UmeFrame QAM",
@@ -274,6 +276,7 @@
     "cancelLockout": "手柄禁止中 · 點擊退出",
     "findBoostLabel": "找手加速（強制按鈕）",
     "findBoostOn": "開：強制時加速找手 1.5 秒（未找到延長到 4.5 秒）",
-    "findBoostOff": "關"
+    "findBoostOff": "關（預設）",
+    "findBoostRisk": "風險提示：加速找手可能短暫顯示錯誤手形或造成追蹤卡頓，預設關閉；僅在按下強制按鈕後的短時間內生效。"
   }
 }

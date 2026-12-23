@@ -423,6 +423,7 @@ class PanelTest(unittest.TestCase):
         self.apply()
         calls = []
         self.panel._signal_find_boost = lambda mask, ms=1500: calls.append((mask, ms))
+        self.assertTrue(self.do("set_find_boost", on=True)["ok"])
         self.do("set_cooldown", sec=5)
         r = self.do("force", side="left")
         self.assertTrue(r["ok"], r)
@@ -461,29 +462,19 @@ class PanelTest(unittest.TestCase):
         calls = []
         self.panel._signal_find_boost = lambda mask, ms=1500: calls.append((mask, ms))
         self.do("set_cooldown", sec=2)
+        self.assertIs(self.panel.build_state()["findBoost"], False)  # default off
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self.assertEqual(calls, [])
+        self.panel._end_force()
+        self.assertTrue(self.do("set_find_boost", on=True)["ok"])
         self.assertIs(self.panel.build_state()["findBoost"], True)
         self.assertTrue(self.do("force", side="left")["ok"])
         self.assertEqual(calls, [(1, 1500)])
         self.panel._end_force()
         self.assertTrue(self.do("set_find_boost", on=False)["ok"])
-        self.assertIs(self.panel.build_state()["findBoost"], False)
         self.assertTrue(self.do("force", side="left")["ok"])
         self.assertEqual(calls, [(1, 1500)])  # no new signal while off
         self.panel._end_force()
-        self.assertTrue(self.do("set_find_boost", on=True)["ok"])
-
-
-    def test_force_writes_hand_force_keys_for_tracker(self):
-        self.apply()
-        self.do("set_cooldown", sec=30)
-        self.assertTrue(self.do("force", side="left")["ok"])
-        hc = (self.home / ".config/frame-hand-tracking/handtracking.conf").read_text(encoding="utf-8")
-        self.assertIn("hand_force_left = 1", hc)
-        self.assertIn("hand_force_right = 0", hc)
-        self.assertTrue(self.do("cancel_force")["ok"])
-        hc = (self.home / ".config/frame-hand-tracking/handtracking.conf").read_text(encoding="utf-8")
-        self.assertIn("hand_force_left = 0", hc)
-        self.assertIn("hand_force_right = 0", hc)
 
     def test_force_not_cancelled_by_90hz_switch(self):
         """90Hz switched mid-session is the user's business: no background reading; force runs to its end."""

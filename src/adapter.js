@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.2.1-9';
+  var QP_VERSION = '0.2.1-10';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var TAB_ID = 'fht-qam-tab';
@@ -234,10 +234,11 @@
     el.protectionSwitch.disabled = !can;
     if (el.findBoostSwitch) {
       el.findBoostSwitch.disabled = !can;
-      var fbOn = srv.findBoost !== false;
+      var fbOn = srv.findBoost === true;
       el.findBoostSwitch.classList.toggle('on', fbOn);
       el.findBoostSwitch.setAttribute('aria-checked', String(fbOn));
       if (el.findBoostStatus) el.findBoostStatus.textContent = fbOn ? t('findBoostOn') : t('findBoostOff');
+      if (el.findBoostRisk) el.findBoostRisk.textContent = t('findBoostRisk');
     }
     var secs = Math.round((srv.cooldownMs || 0) / 1000);
     el.cooldownRange.value = String(Math.min(10, secs));
@@ -378,7 +379,7 @@
       backupWarning: $('backupWarning'), restoreBtn: $('restoreBtn'),
       cooldownRange: $('cooldownRange'), cooldownInput: $('cooldownInput'), cooldownUp: $('cooldownUp'), cooldownDown: $('cooldownDown'),
       protectionSwitch: $('protectionSwitch'), protectionStatus: $('protectionStatus'),
-      findBoostSwitch: $('findBoostSwitch'), findBoostStatus: $('findBoostStatus'), doneBtn: $('doneBtn'),
+      findBoostSwitch: $('findBoostSwitch'), findBoostStatus: $('findBoostStatus'), findBoostRisk: $('findBoostRisk'), doneBtn: $('doneBtn'),
       riskBackdrop: $('riskBackdrop'), riskClose: $('riskClose'), riskCancel: $('riskCancel'),
       riskConfirm: $('riskConfirm'), riskCount: $('riskCount'), riskCountdown: $('riskCountdown'),
       bothOffBackdrop: $('bothOffBackdrop'), bothOffClose: $('bothOffClose'), bothOffOk: $('bothOffOk'),
@@ -632,7 +633,7 @@
     }
     if (el.findBoostSwitch) el.findBoostSwitch.addEventListener('click', function () {
       if (!srv || !canModify()) return;
-      act('set_find_boost', { on: !(srv.findBoost !== false) });
+      act('set_find_boost', { on: srv.findBoost !== true });
     });
     el.protectionSwitch.addEventListener('click', function () {
       if (!srv || !canModify()) return;
