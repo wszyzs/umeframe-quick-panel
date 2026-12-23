@@ -1,6 +1,7 @@
 """Unit tests for framely hook scripts (mocked systemctl / HTTP / subprocess)."""
 import importlib.util
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -51,10 +52,12 @@ class RestoreFreshTests(unittest.TestCase):
 
 class BackendHookTests(unittest.TestCase):
     def test_on_start_starts_service(self):
-        with mock.patch.object(backend, "systemctl") as ctl:
+        with mock.patch.object(hook_common, "reset_deadline") as reset, \
+                mock.patch.object(backend, "systemctl") as ctl:
             ctl.return_value = mock.Mock(returncode=0)
             result = backend.install_daemon({})
             ctl.assert_called_once_with("start", backend.SERVICE)
+            reset.assert_called_once()
         self.assertTrue(result["started"])
 
     def test_on_start_failure_raises(self):
@@ -65,10 +68,12 @@ class BackendHookTests(unittest.TestCase):
 
     def test_on_stop_restores_then_stops(self):
         calls = []
-        with mock.patch.object(hook_common, "daemon_action", return_value={"ok": True, "restored": True}), \
+        with mock.patch.object(hook_common, "reset_deadline") as reset, \
+             mock.patch.object(hook_common, "daemon_action", return_value={"ok": True, "restored": True}), \
              mock.patch.object(backend, "systemctl", side_effect=lambda *a: calls.append(a) or mock.Mock(returncode=0)):
             result = backend.stop_daemon({})
         self.assertEqual(calls, [("stop", hook_common.SERVICE)])
+        reset.assert_called_once()
         self.assertTrue(result["restored"])
 
     def test_on_stop_restore_failure_stops_nothing(self):
@@ -123,6 +128,31 @@ class UninstallHookTests(unittest.TestCase):
 
 
 class DeadlineTests(unittest.TestCase):
+    def test_reset_deadline_restores_expired_budget(self):
+        old = hook_common._DEADLINE_START
+        try:
+            hook_common._DEADLINE_START = hook_common.time.monotonic() - 100
+            self.assertEqual(hook_common.deadline_remaining(), 0.0)
+            hook_common.reset_deadline()
+            self.assertGreater(hook_common.deadline_remaining(), 10)
+        finally:
+            hook_common._DEADLINE_START = old
+
+    def test_run_supplies_user_bus_env_when_missing(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(hook_common.subprocess, "run") as runner:
+            runner.return_value = mock.Mock(returncode=0)
+            hook_common.run(["systemctl", "--user", "is-active"], timeout=2)
+        env = runner.call_args.kwargs["env"]
+        uid = os.getuid() if hasattr(os, "getuid") else 1000
+        self.assertEqual(env["XDG_RUNTIME_DIR"], "/run/user/%d" % uid)
+        self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/%d/bus" % uid)
+
+    def test_vendored_installer_sets_user_bus_env(self):
+        text = (HERE.parent / "framely" / "install.sh").read_text(encoding="utf-8")
+        self.assertIn('XDG_RUNTIME_DIR="/run/user/$(id -u)"', text)
+        self.assertIn('DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"', text)
+
     def test_budget_raises_after_expiry(self):
         with mock.patch.object(hook_common, "deadline_remaining", return_value=0.0):
             with self.assertRaises(TimeoutError):

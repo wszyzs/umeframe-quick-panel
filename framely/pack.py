@@ -18,6 +18,7 @@ EXCLUDE = {'pack.py', 'package.json', 'src/QuickPage.tsx', 'src/main.tsx'}
 RUNTIME_STAGING = {
     'device/fht_qamd.py': 'device/fht_qamd.py',
     'device/fht_qam.js': 'device/fht_qam.js',
+    'device/fht-qam.service.in': 'device/fht-qam.service.in',
     'device/lang/zh/fht_settings': 'device/lang/zh/fht_settings',
     'device/lang/zh/settings.rml': 'device/lang/zh/settings.rml',
     'device/lang/zh/simhei.ttf': 'device/lang/zh/simhei.ttf',

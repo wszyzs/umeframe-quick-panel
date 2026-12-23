@@ -1,6 +1,14 @@
 #!/bin/sh
 # Vendored from repo install.sh for framely payload self-containment.
 set -eu
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    export XDG_RUNTIME_DIR
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+fi
 SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 DEVICE="$SRC_DIR/device"
 INSTALL_DIR=${FHT_QAM_INSTALL_DIR:-$HOME/.local/share/umeframe-quick-panel}

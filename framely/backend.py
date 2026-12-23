@@ -25,6 +25,7 @@ def systemctl(*args):
 
 def install_daemon(context):
     """Start the daemon; restore_fresh ran on disable, so state is already fresh."""
+    hook_common.reset_deadline()
     result = systemctl("start", SERVICE)
     if result.returncode != 0:
         raise RuntimeError("systemctl start %s failed: %s" % (SERVICE, result.stderr.strip()))
@@ -33,6 +34,7 @@ def install_daemon(context):
 
 def stop_daemon(context):
     """Restore backup + reset settings, then stop the service."""
+    hook_common.reset_deadline()
     restore_error = None
     restored = False
     warning = None

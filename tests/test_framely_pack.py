@@ -63,13 +63,16 @@ class PackTests(unittest.TestCase):
         with zipfile.ZipFile(self.path) as zf:
             names = zf.namelist()
         for rel in ("device/fht_qamd.py", "device/fht_qam.js", "device/lang/zh/fht_settings",
-                    "device/lang/zh-Hant/simhei.ttf", "VERSION", "install.sh"):
+                    "device/lang/zh-Hant/simhei.ttf", "device/fht-qam.service.in", "VERSION", "install.sh"):
             self.assertIn(rel, names)
+        with zipfile.ZipFile(self.path) as zf:
+            self.assertEqual(zf.read("device/fht-qam.service.in"),
+                             (ROOT / "device" / "fht-qam.service.in").read_bytes())
         with zipfile.ZipFile(self.path) as zf, tempfile.TemporaryDirectory() as tmp:
             zf.extractall(tmp)
             extracted = Path(tmp)
             for rel in ("device/fht_qamd.py", "device/fht_qam.js", "device/lang/zh/fht_settings",
-                        "VERSION", "install.sh", "page.js"):
+                        "device/fht-qam.service.in", "VERSION", "install.sh", "page.js"):
                 self.assertTrue((extracted / rel).is_file(), "missing after unpack: %s" % rel)
 
     def test_page_bundle_non_trivial(self):

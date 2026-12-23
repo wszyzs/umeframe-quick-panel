@@ -18,6 +18,11 @@ HOOK_DEADLINE = float(os.environ.get("FRAMELY_HOOK_DEADLINE", "12"))
 _DEADLINE_START = time.monotonic()
 
 
+def reset_deadline():
+    global _DEADLINE_START
+    _DEADLINE_START = time.monotonic()
+
+
 def deadline_remaining(start=None):
     start = start or _DEADLINE_START
     return max(0.0, HOOK_DEADLINE - (time.monotonic() - start))
@@ -32,7 +37,11 @@ def budget(timeout):
 
 
 def run(cmd, timeout=None):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=budget(timeout or 4))
+    env = dict(os.environ)
+    uid = os.getuid() if hasattr(os, "getuid") else 1000
+    env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % uid)
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", "unix:path=%s/bus" % env["XDG_RUNTIME_DIR"])
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=budget(timeout or 4), env=env)
 
 
 def systemctl(*args):
