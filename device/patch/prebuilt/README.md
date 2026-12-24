@@ -3,15 +3,29 @@
 Small `bsdiff` deltas that turn a known pristine UmeFrame binary pair into the
 Quick Panel patched pair. Shipped inside the panel package so the settings
 patch entry can work offline; the same files are also mirrored to the dedicated
-`patches` GitHub Release (assets `patch-index.json` + `diffs/*.bsdiff`).
+`patches` GitHub Release (asset `patch-index.json` plus the referenced `*.bsdiff`
+assets).
 
-> **Status note**: the diffs currently checked in are built with
-> `flavor: pc-cross-zig-0.14.1` and are a **development preview** only. CI-built
-> `flavor: ci-ubuntu-22.04-arm` entries will supersede them for users on
-> official release binaries. NPU-Temp users who build natively on the Frame may
-> not hash-match any prebuilt pristine binary and therefore degrade gracefully
-> to global mode (per-hand controls greyed); whether to publish a canonical
-> NPU-Temp build stays a product decision pending.
+> **Status note**: the diffs checked into this directory are built with
+> `flavor: pc-cross-zig-0.14.1` and remain a **development preview**. The
+> dedicated `patches` prerelease now carries live
+> `flavor: ci-ubuntu-22.04-arm` entries produced by
+> `.github/workflows/patch-build.yml`, with Minty entries anchored to the
+> official `fht-frame.tar.gz` binaries and NPU-Temp entries anchored to the
+> CI-built pristine binaries. Official Minty users should match the CI entry.
+> NPU-Temp users who compile natively on the Frame usually produce a different
+> pristine hash and therefore degrade gracefully to global mode (per-hand
+> controls greyed); whether to publish a canonical NPU-Temp build stays a
+> product decision pending.
+
+## CI-built entries
+
+The `patches` GitHub Release is maintained by
+`.github/workflows/patch-build.yml` on GitHub's `ubuntu-22.04-arm` runner.
+Matrix builds upload artifacts, and one serialized publish job updates the
+combined `patch-index.json` and the `flavor: ci-ubuntu-22.04-arm` diff assets.
+These entries have `"builtin": false`; the checked-in preview bundle remains
+unchanged.
 
 ## Files
 
