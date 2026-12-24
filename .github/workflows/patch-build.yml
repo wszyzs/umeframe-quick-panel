@@ -1,0 +1,318 @@
+name: patch-build
+
+# Builds patched UmeFrame binaries for the supported variants and publishes
+# bsdiff deltas + patch-index.json to the dedicated "patches" GitHub Release.
+#
+# Variants (see device/patch/prebuilt/patch-index.json for the builtin bundle):
+#   minty  Minty245/UmeFrame latest GitHub release (CPU, ONNX Runtime + ncnn)
+#   npz    wszyzs/UmeFrame-NPU-Temp default branch (NPU, CDSP HMX)
+#
+# Runs on GitHub's arm64 Ubuntu 22.04 runner: the same environment the upstream
+# Minty release workflow uses (.github/workflows/release.yml: ubuntu-22.04-arm).
+# NOTE: the schedule activates as soon as this file lands on the default branch.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "minty, npz or all"
+        required: false
+        default: "all"
+      force:
+        description: "Rebuild even if this version is already indexed for this flavor"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "device/patch/quick-panel.patch"
+      - "device/patch/quick-panel-minty.patch"
+      - "device/patch/apply_qp.py"
+      - ".github/workflows/patch-build.yml"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: patch-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [minty, npz]
+    runs-on: ubuntu-22.04-arm
+    env:
+      VARIANT: ${{ matrix.variant }}
+      FLAVOR: ci-ubuntu-22.04-arm
+      ORT_VERSION: "1.23.1"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether this variant runs
+        id: decide
+        run: |
+          WANT="${{ github.event.inputs.variant || 'all' }}"
+          if [ "$WANT" = "all" ] || [ "$WANT" = "$VARIANT" ]; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=no" >> "$GITHUB_OUTPUT"
+            echo "variant $VARIANT not requested (want=$WANT)"
+          fi
+
+      - name: Install build tools
+        if: steps.decide.outputs.run == 'yes'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build patchelf >/dev/null
+          python3 -m pip install --quiet --break-system-packages bsdiff4 || python3 -m pip install --quiet bsdiff4
+
+      - name: Resolve upstream and fetch source
+        id: fetch
+        if: steps.decide.outputs.run == 'yes'
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          rm -rf "$W"; mkdir -p "$W/src-tmp"
+          VERSION=""
+          if [ "$VARIANT" = "minty" ]; then
+            TAG=$(gh api repos/Minty245/UmeFrame/releases/latest --jq .tag_name)
+            echo "ref=$TAG" >> "$GITHUB_OUTPUT"
+            curl -fsSL -o "$W/src.zip" "https://api.github.com/repos/Minty245/UmeFrame/zipball/$TAG"
+            VERSION="$TAG"
+          else
+            SHA=$(git ls-remote https://github.com/wszyzs/UmeFrame-NPU-Temp HEAD | cut -f1)
+            echo "ref=$SHA" >> "$GITHUB_OUTPUT"
+            curl -fsSL -o "$W/src.zip" "https://github.com/wszyzs/UmeFrame-NPU-Temp/archive/$SHA.zip"
+          fi
+          python3 - "$W/src.zip" "$W/src-tmp" <<'PY'
+          import sys, zipfile
+          zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+          PY
+          TOP=$(find "$W/src-tmp" -mindepth 1 -maxdepth 1 -type d | head -1)
+          [ -n "$TOP" ] || { echo "source archive did not contain a directory"; exit 1; }
+          mv "$TOP" "$W/src"
+          [ -n "$VERSION" ] || VERSION=$(tr -d '\r\n' < "$W/src/VERSION" 2>/dev/null || echo unknown)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "variant=$VARIANT version=$VERSION"
+
+      - name: Check patch index (skip if this version is already indexed)
+        id: gate
+        if: steps.decide.outputs.run == 'yes'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          mkdir -p "$W/idx"
+          gh release download patches -p patch-index.json -D "$W/idx" -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          if [ ! -f "$W/idx/patch-index.json" ] && [ -f "$GITHUB_WORKSPACE/device/patch/prebuilt/patch-index.json" ]; then
+            cp "$GITHUB_WORKSPACE/device/patch/prebuilt/patch-index.json" "$W/idx/patch-index.json"
+          fi
+          python3 - "$W/idx/patch-index.json" "$VARIANT" "$VERSION" "$FLAVOR" "${{ github.event.inputs.force || 'false' }}" <<'PY'
+          import json, os, sys
+          path, variant, version, flavor, force = sys.argv[1:6]
+          found = False
+          if os.path.exists(path):
+              idx = json.load(open(path, encoding='utf-8'))
+              for e in idx.get('entries', []):
+                  if e.get('variant') == variant and e.get('version') == version and e.get('flavor') == flavor:
+                      found = True
+          skip = found and force.lower() != 'true'
+          print(f"indexed={found} skip={skip}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+              fh.write(f"skip={'true' if skip else 'false'}\n")
+          PY
+
+      - name: Prepare dependencies (ONNX Runtime + ncnn)
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          CACHE="$RUNNER_TEMP/cache"
+          mkdir -p "$CACHE"
+          ORT="$CACHE/ort-aarch64-$ORT_VERSION"
+          if [ ! -f "$ORT/lib/libonnxruntime.so" ]; then
+            curl -fsSL -o "$CACHE/ort.tgz" "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-linux-aarch64-$ORT_VERSION.tgz"
+            tar -xzf "$CACHE/ort.tgz" -C "$CACHE"
+            mv "$CACHE/onnxruntime-linux-aarch64-$ORT_VERSION" "$ORT"
+          fi
+          bash "$W/src/installer/build_ncnn.sh" "$CACHE/ncnn-aarch64"
+
+      - name: Apply patch (pristine -> patched copy)
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          cp -a "$W/src" "$W/src-patched"
+          conflict() {
+            echo "::error::$1"
+            TITLE="UmeFrame patch adaptation needed: $VARIANT $VERSION"
+            EXIST=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq 'length' 2>/dev/null || echo 0)
+            if [ "$EXIST" = "0" ]; then
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$1
+
+          Variant: \`$VARIANT\`
+          Upstream version: \`$VERSION\` (ref \`${{ steps.fetch.outputs.ref }}\`)
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          The Quick Panel patch no longer applies cleanly to this upstream version. Adapt the patch (\`device/patch/quick-panel.patch\` or \`quick-panel-minty.patch\`) and re-run the workflow." || true
+            fi
+            exit 1
+          }
+          if [ "$VARIANT" = "minty" ]; then
+            cd "$W/src-patched"
+            git apply --check "$GITHUB_WORKSPACE/device/patch/quick-panel-minty.patch" || conflict "quick-panel-minty.patch does not apply cleanly to Minty $VERSION"
+            git apply "$GITHUB_WORKSPACE/device/patch/quick-panel-minty.patch"
+          else
+            python3 "$GITHUB_WORKSPACE/device/patch/apply_qp.py" --check "$W/src-patched" || conflict "quick-panel.patch does not apply cleanly to NPU-Temp $VERSION"
+            python3 "$GITHUB_WORKSPACE/device/patch/apply_qp.py" "$W/src-patched"
+          fi
+
+      - name: Build pristine and patched (arm64, Release)
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          CACHE="$RUNNER_TEMP/cache"
+          ORT="$CACHE/ort-aarch64-$ORT_VERSION"
+          NCNN="$CACHE/ncnn-aarch64"
+          build() {
+            cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DFHT_BUILD_TESTS=OFF -DFHT_BUILD_SETTINGS=OFF -DFHT_BUILD_STEAMVR_DRIVER=ON \
+              -DFHT_ONNXRUNTIME_DIR="$ORT" -DFHT_NCNN_DIR="$NCNN" > "$2.cmake.log" 2>&1 || { tail -20 "$2.cmake.log"; exit 1; }
+            grep -q "model backends: ncnn" "$2.cmake.log" || { echo "tracker must have ncnn"; tail -10 "$2.cmake.log"; exit 1; }
+            cmake --build "$2" -j"$(nproc)" --target fht-trackerd driver_fht
+          }
+          build "$W/src" "$W/build-pristine"
+          build "$W/src-patched" "$W/build-patched"
+          ls -l "$W/build-pristine/fht-trackerd" "$W/build-pristine/fht/bin/linuxarm64/driver_fht.so"
+          ls -l "$W/build-patched/fht-trackerd" "$W/build-patched/fht/bin/linuxarm64/driver_fht.so"
+
+      - name: Fetch official release binaries (Minty anchor)
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true' && matrix.variant == 'minty'
+        env:
+          REF: ${{ steps.fetch.outputs.ref }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          mkdir -p "$W/official"
+          curl -fsSL -o "$W/frame.tar.gz" "https://github.com/Minty245/UmeFrame/releases/download/$REF/fht-frame.tar.gz"
+          tar -xzf "$W/frame.tar.gz" -C "$W/official" fht-frame/build/fht-trackerd fht-frame/build/fht/bin/linuxarm64/driver_fht.so
+          ls -l "$W/official/fht-frame/build/fht-trackerd" "$W/official/fht-frame/build/fht/bin/linuxarm64/driver_fht.so"
+
+      - name: bsdiff, verify round-trip, build index entry
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.fetch.outputs.version }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          mkdir -p "$W/dist/diffs"
+          python3 - "$W" "$VARIANT" "$VERSION" "$FLAVOR" <<'PY'
+          import hashlib, json, os, sys, bsdiff4
+          W, variant, version, flavor = sys.argv[1:5]
+          BASE = "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/"
+          official = os.path.join(W, "official", "fht-frame", "build")
+          pristine = os.path.join(W, "build-pristine")
+          patched = os.path.join(W, "build-patched")
+          OUT = os.path.join(W, "dist")
+          if variant == "minty":
+              backend = "cpu"
+          else:
+              backend = "npu"
+          files = {}
+          specs = [
+              ("fht-trackerd", "bin/fht-trackerd", "fht-trackerd"),
+              ("driver_fht.so", "driver/fht/bin/linuxarm64/driver_fht.so", "fht/bin/linuxarm64/driver_fht.so"),
+          ]
+          for name, install_path, rel in specs:
+              new_p = os.path.join(patched, rel)
+              if variant == "minty":
+                  old_p = os.path.join(official, rel)
+                  if not os.path.exists(old_p):
+                      old_p = os.path.join(pristine, rel)
+              else:
+                  old_p = os.path.join(pristine, rel)
+              old = open(old_p, "rb").read()
+              new = open(new_p, "rb").read()
+              diff = bsdiff4.diff(old, new)
+              back = bsdiff4.patch(old, diff)
+              assert back == new, f"roundtrip failed for {name}"
+              safe_ver = version.replace("+", "-").replace("/", "-")
+              fname = f"{variant}-{safe_ver}-arm64-{name}.bsdiff"
+              with open(os.path.join(OUT, "diffs", fname), "wb") as fh:
+                  fh.write(diff)
+              files[name] = {
+                  "install_path": install_path,
+                  "pristine": {"sha256": hashlib.sha256(old).hexdigest(), "size": len(old)},
+                  "patched": {"sha256": hashlib.sha256(new).hexdigest(), "size": len(new)},
+                  "diff": {"file": f"diffs/{fname}", "url": BASE + fname, "sha256": hashlib.sha256(diff).hexdigest(), "size": len(diff)},
+              }
+              print(f"{variant} {name}: pristine={len(old)} patched={len(new)} diff={len(diff)} ({len(diff)/1024:.1f} KB)")
+          safe_ver = version.replace("+", "-").replace("/", "-")
+          entry = {
+              "id": f"{variant}-{safe_ver}-arm64",
+              "variant": variant,
+              "version": version,
+              "backend": backend,
+              "arch": "arm64",
+              "flavor": flavor,
+              "builtin": False,
+              "files": files,
+          }
+          with open(os.path.join(OUT, "entry.json"), "w", encoding="utf-8") as fh:
+              json.dump(entry, fh, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Publish diffs and merged patch-index.json to the "patches" release
+        if: steps.decide.outputs.run == 'yes' && steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"
+          if ! gh release view patches -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create patches -R "$GITHUB_REPOSITORY" \
+              --title "UmeFrame Quick Panel patch index" \
+              --notes "bsdiff patch assets for UmeFrame Quick Panel (0.7+). Generated by .github/workflows/patch-build.yml. Not a panel release." \
+              --prerelease
+          fi
+          mkdir -p "$W/release"
+          gh release download patches -R "$GITHUB_REPOSITORY" -p patch-index.json -D "$W/release" 2>/dev/null || true
+          python3 - "$W" <<'PY'
+          import json, os, sys
+          W = sys.argv[1]
+          idx_path = os.path.join(W, "release", "patch-index.json")
+          if os.path.exists(idx_path):
+              idx = json.load(open(idx_path, encoding="utf-8"))
+          else:
+              idx = {"schema": 1, "entries": []}
+          entry = json.load(open(os.path.join(W, "dist", "entry.json"), encoding="utf-8"))
+          entries = [e for e in idx.get("entries", [])
+                     if not (e.get("variant") == entry["variant"] and e.get("version") == entry["version"] and e.get("flavor") == entry["flavor"])]
+          entries.append(entry)
+          idx["schema"] = 1
+          idx["entries"] = entries
+          with open(os.path.join(W, "dist", "patch-index.json"), "w", encoding="utf-8") as fh:
+              json.dump(idx, fh, ensure_ascii=False, indent=2)
+          print(f"index entries: {len(entries)}")
+          PY
+          gh release upload patches -R "$GITHUB_REPOSITORY" "$W/dist/diffs/"*.bsdiff "$W/dist/patch-index.json" --clobber
+          echo "published $(ls "$W/dist/diffs" | wc -l) diff asset(s) for $VARIANT $VERSION"
+
+      - name: Summary
+        if: steps.decide.outputs.run == 'yes'
+        run: |
+          echo "### patch-build $VARIANT" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.gate.outputs.skip }}" = "true" ]; then
+            echo "Already indexed for $VARIANT ${{ steps.fetch.outputs.version }} ($FLAVOR) — skipped." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built and published $VARIANT ${{ steps.fetch.outputs.version }} ($FLAVOR)." >> "$GITHUB_STEP_SUMMARY"
+            ls -l "$RUNNER_TEMP/work/dist/diffs" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          fi

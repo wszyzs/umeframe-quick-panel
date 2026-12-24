@@ -5,11 +5,14 @@ import time
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 
-from hook_common import daemon_action, deadline_remaining, ensure_daemon_running, process_running, wait_service_inactive, wait_uninstall_done
+from hook_common import daemon_action, deadline_remaining, ensure_daemon_running, process_running, unit_file_exists, wait_service_inactive, wait_uninstall_done
 
 
 def main():
     if not ensure_daemon_running():
+        if not unit_file_exists() and not process_running("fht_qamd"):
+            print("fht-qam is already uninstalled; nothing to do")
+            return 0
         print("fht-qam daemon unavailable for uninstall", file=sys.stderr)
         return 1
     result = daemon_action("uninstall")

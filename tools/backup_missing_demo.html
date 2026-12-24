@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>备份缺失 / 未检测到 UmeFrame · 弹窗预览</title>
+<style>
+  :root{
+    --bg:#1b2838;--panel:#23262e;--ink:#c7d5e0;--dim:#8f98a0;--accent:#66c0f4;
+    --warn:#e0a63c;--red:#e05252;--line:#3a4756;--switch-on:#1f9cff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:radial-gradient(1100px 760px at 50% 0%,#22334a 0%,var(--bg) 70%);color:var(--ink);
+    font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}
+  .stage{max-width:600px;margin:0 auto;padding:26px 18px 34px}
+  h1{font-size:15px;font-weight:600;color:var(--dim);margin:0 0 14px;text-align:center;letter-spacing:.2px}
+  .tabs{display:flex;gap:8px;margin:0 0 14px}
+  .tab{flex:1;padding:9px 10px;border-radius:11px;border:1px solid var(--line);background:#1a2433;color:var(--dim);
+    font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
+  .tab:hover{color:var(--ink)}
+  .tab.active{background:#25344a;border-color:#4a7aa8;color:#e8f2ff}
+
+  /* mock panel */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;position:relative}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+  .p-title{font-size:17px;font-weight:700;color:#eef3fa;line-height:1.2}
+  .p-sub{font-size:12px;color:var(--dim);margin-top:3px}
+  .gear{
+    width:48px;height:48px;border-radius:14px;flex:0 0 auto;
+    border:1px solid #334156;background:#151c27;color:#d5deec;
+    display:flex;align-items:center;justify-content:center;
+  }
+  .gear svg{width:26px;height:26px}
+
+  .banner{display:none;border-radius:10px;padding:9px 12px;font-size:13.5px;margin-bottom:12px;line-height:1.5;font-weight:600}
+  .banner.show{display:block}
+  .banner.warn{background:rgba(224,166,60,.14);border:1px solid rgba(224,166,60,.55);color:var(--warn)}
+  .banner.red{background:rgba(224,82,82,.14);border:1px solid rgba(224,82,82,.6);color:#ff8080}
+  .banner.small{padding:7px 11px;font-size:12.5px;font-weight:600}
+
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line);font-size:14.5px}
+  .row .lbl{flex:1;min-width:0}
+  .sw{width:44px;height:24px;border-radius:14px;background:#3a4756;position:relative;flex:none;border:0;padding:0;cursor:pointer;transition:.2s}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#8f98a0;transition:.2s}
+  .sw.on{background:var(--switch-on)}.sw.on::after{left:23px;background:#fff}
+
+  .force-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:11px 0 4px}
+  .force-btn{padding:10px 6px;border-radius:10px;border:1px solid #3a4c63;background:#17222f;color:#cbd7e8;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+  .force-btn:hover:not(:disabled){background:#1e2c40}
+  .force-btn.on{border-color:#4d94d8;background:#1a3a5c;color:#dff1ff}
+
+  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  .btn{border:0;border-radius:10px;padding:10px 14px;font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:filter .15s,opacity .15s,background .15s}
+  .btn.primary{background:var(--switch-on);color:#fff}
+  .btn.primary:hover:not(:disabled){filter:brightness(1.1)}
+  .btn.ghost{background:#2a3646;color:var(--ink);border:1px solid #3a4c63}
+  .btn.ghost:hover:not(:disabled){background:#334358}
+  .btn.danger{background:#3a1a20;border:1px solid #7a3140;color:#ffd6d6}
+  .btn.danger:hover:not(:disabled){background:#4a2028}
+  .btn:disabled,.force-btn:disabled,.sw:disabled{opacity:.38;cursor:not-allowed;filter:none}
+  .actions .btn{flex:1 1 0;min-width:110px;padding:10px 8px}
+  .note{font-size:12px;color:var(--dim);margin-top:9px;line-height:1.55;min-height:16px}
+  .note b{color:#9fd2ff;font-weight:600}
+  .state-line{font-size:12px;color:var(--dim);margin-top:10px;padding-top:9px;border-top:1px dashed #33404f}
+  .state-line b{color:#dbe6f3}
+
+  .toolbar{display:flex;gap:10px;justify-content:center;margin-top:18px}
+  .hint{text-align:center;font-size:12.5px;color:#9fd2ff;min-height:18px;margin-top:10px}
+
+  /* modal */
+  .backdrop{position:fixed;inset:0;z-index:50;background:rgba(8,12,18,.74);display:flex;align-items:center;justify-content:center;padding:20px}
+  .backdrop.hide{display:none}
+  .modal{background:var(--panel);border:1px solid var(--line);border-radius:16px;max-width:460px;width:100%;padding:22px;box-shadow:0 16px 48px rgba(0,0,0,.55)}
+  .modal h2{margin:0 0 10px;font-size:16.5px;line-height:1.5;color:#f0f5fb}
+  .modal p{margin:0 0 10px;font-size:13.5px;line-height:1.65;color:#bccad9}
+  .chk{display:flex;align-items:center;gap:8px;font-size:13px;color:#bccad9;margin:6px 0 2px;cursor:pointer;user-select:none}
+  .chk input{width:16px;height:16px;accent-color:var(--switch-on);margin:0}
+  .modal-actions{display:flex;gap:10px;margin-top:16px}
+  .modal-actions .btn{flex:1;padding:11px 10px;font-size:14.5px}
+  .arrow{color:#8fb8dd;font-size:12px;margin-left:4px}
+</style>
+</head>
+<body>
+<div class="stage">
+  <h1>备份缺失 / 未检测到 UmeFrame · 弹窗预览（设计稿）</h1>
+
+  <div class="tabs" role="tablist">
+    <button class="tab active" id="tabMissing" data-scene="missing" type="button" role="tab" aria-selected="true">场景一：备份缺失</button>
+    <button class="tab" id="tabNotFound" data-scene="notfound" type="button" role="tab" aria-selected="false">场景二：未检测到 UmeFrame</button>
+  </div>
+
+  <div class="panel" id="panel">
+    <div class="panel-head">
+      <div>
+        <div class="p-title">UmeFrame Quick Panel</div>
+        <div class="p-sub">手追控制 · 预览</div>
+      </div>
+      <div class="gear" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      </div>
+    </div>
+
+    <div class="banner" id="banner"></div>
+
+    <div class="row">
+      <span class="lbl">手部追踪</span>
+      <button class="sw on ctl" id="swMaster" type="button" role="switch" aria-checked="true" aria-label="手部追踪"></button>
+    </div>
+    <div class="row">
+      <span class="lbl">左手永久启用</span>
+      <button class="sw ctl" id="swLeft" type="button" role="switch" aria-checked="false" aria-label="左手永久启用"></button>
+    </div>
+    <div class="row">
+      <span class="lbl">右手永久启用</span>
+      <button class="sw on ctl" id="swRight" type="button" role="switch" aria-checked="true" aria-label="右手永久启用"></button>
+    </div>
+    <div class="row">
+      <span class="lbl">强制找手窗口</span>
+      <button class="sw ctl" id="swForceWin" type="button" role="switch" aria-checked="false" aria-label="强制找手窗口"></button>
+    </div>
+    <div class="force-row">
+      <button class="force-btn ctl" id="fLeft" type="button">强制左手</button>
+      <button class="force-btn ctl" id="fRight" type="button">强制右手</button>
+      <button class="force-btn ctl" id="fBoth" type="button">强制双手</button>
+    </div>
+
+    <div class="actions">
+      <button class="btn primary ctl" id="applyBtn" type="button">应用修改并备份</button>
+      <button class="btn ghost ctl" id="restoreBtn" type="button">还原</button>
+      <button class="btn danger" id="uninstallBtn" type="button">卸载</button>
+    </div>
+    <div class="note" id="applyNote"></div>
+    <div class="state-line" id="stateLine"></div>
+  </div>
+
+  <div class="toolbar">
+    <button class="btn ghost" id="restartBtn" type="button">模拟重启</button>
+    <button class="btn ghost" id="resetBtn" type="button">重置演示</button>
+  </div>
+  <div class="hint" id="hint"></div>
+</div>
+
+<div class="backdrop hide" id="backdrop">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <h2 id="dlgTitle">UmeFrame 文件已被修改，找不到备份文件，无法还原。</h2>
+    <p>备份可能已被删除或移动。若备份仍在，放回原位即可恢复；否则重装 UmeFrame 可恢复原始状态。继续使用可能出现问题。</p>
+    <label class="chk"><input type="checkbox" id="neverChk"> 以后不再显示此消息</label>
+    <div class="modal-actions">
+      <button class="btn ghost" id="noBtn" type="button">否</button>
+      <button class="btn primary" id="yesBtn" type="button">是</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var backdrop = $('backdrop'), banner = $('banner'), applyNote = $('applyNote'), stateLine = $('stateLine'), hint = $('hint');
+  var swMaster = $('swMaster'), swLeft = $('swLeft'), swRight = $('swRight'), swForceWin = $('swForceWin');
+  var fLeft = $('fLeft'), fRight = $('fRight'), fBoth = $('fBoth');
+  var applyBtn = $('applyBtn'), restoreBtn = $('restoreBtn'), uninstallBtn = $('uninstallBtn');
+  var ctlSwitches = [swMaster, swLeft, swRight, swForceWin];
+  var ctlForces = [fLeft, fRight, fBoth];
+  var tabs = [$('tabMissing'), $('tabNotFound')];
+
+  var state = { scene: 'missing', choice: null, neverShow: false, buttons: { left: false, right: false, both: false } };
+
+  function show(el, cls, on) { el.classList.toggle(cls, !!on); }
+
+  function render() {
+    var missing = state.scene === 'missing';
+    var notFound = state.scene === 'notfound';
+    var safeNo = missing && state.choice === 'no';
+    var normalYes = missing && state.choice === 'yes';
+    var undecided = missing && !state.choice;
+
+    tabs.forEach(function (t) {
+      var on = t.getAttribute('data-scene') === state.scene;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+    });
+
+    /* banner */
+    banner.className = 'banner';
+    banner.textContent = '';
+    if (notFound) {
+      banner.classList.add('show', 'red');
+      banner.textContent = '无法检测到 UmeFrame，所有功能暂不可用';
+    } else if (safeNo) {
+      banner.classList.add('show', 'warn');
+      banner.textContent = '备份缺失，功能受限';
+    } else if (normalYes) {
+      banner.classList.add('show', 'warn', 'small');
+      banner.textContent = '备份缺失，还原不可用';
+    }
+
+    /* switch/force controls: active only in normal-use (yes). In safe mode, not-found, undecided: disabled */
+    var ctlEnabled = normalYes;
+    ctlSwitches.forEach(function (b) {
+      b.disabled = !ctlEnabled;
+      b.setAttribute('aria-disabled', String(!ctlEnabled));
+    });
+    ctlForces.forEach(function (b) {
+      b.disabled = !ctlEnabled;
+      b.classList.toggle('on', !!state.buttons[b.id === 'fLeft' ? 'left' : (b.id === 'fRight' ? 'right' : 'both')]);
+    });
+
+    /* action buttons */
+    applyBtn.disabled = !normalYes;
+    restoreBtn.disabled = !(normalYes && false); /* restore always disabled when backup is missing; also disabled in safe/notfound */
+    restoreBtn.disabled = true;
+    restoreBtn.title = '备份缺失，还原不可用';
+    uninstallBtn.disabled = false; /* uninstall stays available in every scenario (also when UmeFrame is not detected) */
+
+    /* notes */
+    if (normalYes) {
+      applyNote.innerHTML = '「应用修改并备份」仍可用：<b>以当前文件重建备份</b>（当前文件会被视为新的原始基线）。';
+      stateLine.innerHTML = '当前选择：<b>是</b> · 正常使用 · 重启后不再弹窗';
+    } else if (safeNo) {
+      applyNote.textContent = '已进入安全模式（只读）：开关、强制找手与应用修改均被禁用；卸载仍可使用。';
+      stateLine.innerHTML = '当前选择：<b>否</b> · 安全模式 · 重启后不再弹窗';
+    } else if (notFound) {
+      applyNote.textContent = '未检测到 UmeFrame：所有功能暂不可用（包括应用修改与还原）；卸载仍可使用。';
+      stateLine.innerHTML = '场景：<b>未检测到 UmeFrame</b> · 不弹窗';
+    } else {
+      applyNote.textContent = '请先在弹窗中选择「否」或「是」。';
+      stateLine.innerHTML = '等待选择…';
+    }
+
+    /* dialog */
+    var showDialog = undecided && missing && !state.neverShow;
+    backdrop.classList.toggle('hide', !showDialog);
+    $('neverChk').checked = state.neverShow;
+  }
+
+  /* switches toggle only when enabled */
+  ctlSwitches.forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (b.disabled) return;
+      b.classList.toggle('on');
+      b.setAttribute('aria-checked', String(b.classList.contains('on')));
+    });
+  });
+  [fLeft, fRight, fBoth].forEach(function (b) {
+    b.addEventListener('click', function () {
+      if (b.disabled) return;
+      var k = b.id === 'fLeft' ? 'left' : (b.id === 'fRight' ? 'right' : 'both');
+      state.buttons[k] = !state.buttons[k];
+      render();
+    });
+  });
+
+  $('noBtn').addEventListener('click', function () {
+    state.choice = 'no';
+    state.neverShow = $('neverChk').checked;
+    hint.textContent = '';
+    render();
+  });
+  $('yesBtn').addEventListener('click', function () {
+    state.choice = 'yes';
+    state.neverShow = $('neverChk').checked;
+    hint.textContent = '';
+    render();
+  });
+  $('neverChk').addEventListener('change', function () {
+    state.neverShow = $('neverChk').checked;
+  });
+
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () {
+      state.scene = t.getAttribute('data-scene');
+      state.choice = null;
+      state.neverShow = false;
+      state.buttons = { left: false, right: false, both: false };
+      swMaster.classList.add('on'); swMaster.setAttribute('aria-checked', 'true');
+      swLeft.classList.remove('on'); swLeft.setAttribute('aria-checked', 'false');
+      swRight.classList.add('on'); swRight.setAttribute('aria-checked', 'true');
+      swForceWin.classList.remove('on'); swForceWin.setAttribute('aria-checked', 'false');
+      hint.textContent = '';
+      render();
+    });
+  });
+
+  $('restartBtn').addEventListener('click', function () {
+    if (state.scene === 'notfound') {
+      hint.textContent = '已模拟重启：未检测到 UmeFrame 场景不弹窗，红色提示条持续显示。';
+      render();
+      return;
+    }
+    if (state.choice) {
+      hint.textContent = '已模拟重启：选择「' + (state.choice === 'yes' ? '是' : '否') + '」已保留（state.json），弹窗不再出现，' +
+        (state.choice === 'yes' ? '黄条「备份缺失，还原不可用」持续显示。' : '黄条「备份缺失，功能受限」持续显示。');
+    } else if (state.neverShow) {
+      hint.textContent = '已模拟重启：已勾选「以后不再显示此消息」，弹窗不再出现，等待选择。';
+      render();
+    } else {
+      hint.textContent = '已模拟重启：尚未做出选择，弹窗会再次出现。';
+      render();
+    }
+  });
+
+  $('resetBtn').addEventListener('click', function () {
+    state.scene = 'missing';
+    state.choice = null;
+    state.neverShow = false;
+    state.buttons = { left: false, right: false, both: false };
+    swMaster.classList.add('on'); swMaster.setAttribute('aria-checked', 'true');
+    swLeft.classList.remove('on'); swLeft.setAttribute('aria-checked', 'false');
+    swRight.classList.add('on'); swRight.setAttribute('aria-checked', 'true');
+    swForceWin.classList.remove('on'); swForceWin.setAttribute('aria-checked', 'false');
+    hint.textContent = '';
+    render();
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

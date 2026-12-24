@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UmeFrame Quick Panel · 导出日志小按钮预览</title>
+<style>
+  :root{
+    --bg:#141d28;--device:#0d131b;--panel:#1a2029;--card:#202834;
+    --ink:#c7d5e0;--muted:#8f9bab;--dim:#6f7d8e;
+    --accent:#66c0f4;--accent-2:#3d9be0;--line:#334257;--line-soft:#283342;
+    --green:#57d17a;--warn:#e0a63c;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html,body{height:100%;margin:0}
+  body{
+    background:radial-gradient(1100px 760px at 45% 0%,#1c2a3a 0%,var(--bg) 72%);
+    color:var(--ink);font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:24px;overflow:auto;
+  }
+  button{font:inherit}
+  .demo{width:min(1060px,100%);display:grid;grid-template-columns:minmax(250px,1fr) 540px;gap:36px;align-items:center}
+  .intro h1{margin:0 0 12px;font-size:30px;line-height:1.18;color:#eef4fb;letter-spacing:.2px}
+  .intro p{margin:10px 0;color:var(--muted);font-size:15.5px;line-height:1.68}
+  .intro code{color:#9fd2ff;background:#101b29;border:1px solid #28405a;border-radius:6px;padding:1px 5px;font-size:13px}
+  .points{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+  .points li{position:relative;padding-left:20px;color:var(--muted);font-size:14px;line-height:1.55}
+  .points li::before{content:"";position:absolute;left:2px;top:8px;width:7px;height:7px;border-radius:50%;background:#3d5b7d}
+  .tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:22px}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:11px;border:1px solid var(--line);background:#131c27;color:#d5e0ee;font-size:13px;font-weight:700}
+  .pill::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px rgba(102,192,244,.55)}
+  .pill.ok::before{background:var(--green);box-shadow:0 0 8px rgba(87,209,122,.55)}
+  .reset-btn{padding:8px 14px;border-radius:11px;border:1px solid #3b4c62;background:#17222f;color:#d4deeb;font-size:13.5px;font-weight:600;cursor:pointer}
+  .reset-btn:hover{background:#1e2d40;border-color:#54708f}
+  .device{
+    width:540px;max-width:100%;height:760px;max-height:calc(100vh - 48px);background:var(--device);
+    border:1px solid #1b2634;border-radius:28px;padding:16px;display:flex;flex-direction:column;
+    box-shadow:0 36px 100px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.035);
+  }
+  .panel{flex:1;min-height:0;background:var(--panel);border:1px solid #2a3647;border-radius:20px;display:flex;flex-direction:column;overflow:hidden}
+  .panel-head{padding:18px 22px 13px;display:flex;align-items:flex-start;justify-content:space-between;gap:14px;border-bottom:1px solid #263243}
+  .title{font-size:23px;font-weight:800;line-height:1.15;color:#eef4fb}
+  .subtitle{margin-top:3px;color:var(--muted);font-size:13px;font-weight:600}
+  .gear{
+    width:46px;height:46px;border-radius:14px;flex:0 0 auto;border:1px solid #3b4c62;background:#151d28;
+    color:#aebdd0;display:flex;align-items:center;justify-content:center;
+  }
+  .gear svg{width:24px;height:24px}
+  .settings-view{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px 16px 16px}
+  .settings-modal{
+    flex:1;min-height:0;display:flex;flex-direction:column;background:#1d242e;border:1px solid #33435a;
+    border-radius:18px;padding:18px 18px 14px;overflow:auto;box-shadow:inset 0 1px 0 rgba(255,255,255,.03);
+  }
+  .modal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+  .modal-head h2{margin:0;font-size:24px;font-weight:800;color:#eef4fb}
+  .close{width:38px;height:38px;border-radius:11px;border:1px solid #3c4d64;background:#18222f;color:#cbd7e6;font-size:21px;line-height:1;cursor:default}
+  .field{margin:2px 0 12px}
+  .field > label{display:block;font-size:14px;color:var(--muted);font-weight:600;margin-bottom:6px}
+  .select-mock{
+    height:44px;border-radius:12px;border:1px solid #3b4c62;background:#121a24;color:#e3edf8;
+    padding:0 13px;display:flex;align-items:center;justify-content:space-between;font-size:15px;
+  }
+  .select-mock span:last-child{color:var(--dim)}
+  .settings-row{
+    display:flex;align-items:center;justify-content:space-between;gap:14px;
+    padding:10px 0;border-top:1px solid var(--line-soft);font-size:15px;color:#d8e3f0;
+  }
+  .settings-row .val{color:var(--muted);font-size:13.5px;font-weight:600}
+  .sw{width:44px;height:24px;border-radius:14px;background:#354358;position:relative;flex:none}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#9daabb}
+  .sw.on{background:#1f9cff}
+  .sw.on::after{left:23px;background:var(--accent)}
+  .range-mock{height:8px;border-radius:8px;background:#2a3648;margin:10px 0 12px;overflow:hidden}
+  .range-mock i{display:block;height:100%;width:42%;border-radius:8px;background:linear-gradient(90deg,#3d9be0,#7cccf8)}
+  /* Footer rows: Done full-width in the toggle-switch sky blue; Restore/Update/Uninstall below */
+  .done-btn{
+    width:100%;height:46px;border-radius:12px;border:1px solid #5fb0ff;
+    background:#1f9cff;color:#fff;font-size:16px;font-weight:800;cursor:pointer;
+    transition:background .12s,transform .08s,box-shadow .15s;
+  }
+  .done-btn:hover{background:#2aa6ff}
+  /* Pressed: secondary-button dark bg (#172231) lightened ~10% (matches the
+   * #151c27 → #232a35 example, +14 per channel), keeping a sky-blue outline. */
+  .done-btn:active{
+    background:#25303f;border-color:#66c0f4;color:#fff;
+    box-shadow:0 0 0 2px rgba(102,192,244,.38),inset 0 0 0 1px rgba(102,192,244,.30);
+    transform:scale(.995);
+  }
+  .btn-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+  .soft-btn{
+    height:42px;border-radius:11px;border:1px solid #34445a;background:#172231;color:#cbd7e8;
+    font-size:14px;font-weight:700;text-align:center;padding:0 8px;cursor:pointer;
+    transition:background .15s,border-color .15s,transform .08s;
+  }
+  .soft-btn:hover{background:#1e2c40;border-color:#4a6788}
+  .soft-btn:active{transform:scale(.985);background:#142030}
+  .soft-btn.danger{border-color:#8a3340;background:#3a171c;color:#ffd6d6}
+  .soft-btn.danger:hover{background:#4a1b22;border-color:#b04450}
+  .soft-btn.danger:active{background:#2f1217}
+  .note{font-size:12px;line-height:1.55;color:var(--dim);margin:10px 0 12px}
+  .diag-compact{
+    margin-top:12px;padding:11px 12px;border-radius:12px;background:#121b26;border:1px solid #2b587d;
+  }
+  .diag-compact .saved-line{font-size:12.5px;font-weight:800;color:#8fd0ff;margin-bottom:6px}
+  .diag-path-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .diag-path{
+    flex:1;min-width:0;padding:6px 8px;border-radius:7px;background:#0b121b;border:1px solid #26384e;
+    color:#e7f1ff;font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:12px;line-height:1.45;
+    word-break:break-all;
+  }
+  .mini-btn{
+    flex:0 0 auto;padding:5px 8px;border-radius:7px;border:1px solid #3a4c63;background:#162230;color:#b9cbe0;
+    font-size:11.5px;font-weight:600;cursor:pointer;
+  }
+  .mini-btn:hover{border-color:#547392;color:#e6f1ff;background:#1c2c3e}
+  .diag-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+  .diag-download{
+    display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 11px;border-radius:8px;
+    background:rgba(102,192,244,.14);border:1px solid #3f7cab;color:#a8dcff;font-size:12.5px;font-weight:700;
+    text-decoration:none;
+  }
+  .diag-download:hover{background:rgba(102,192,244,.24);color:#fff}
+  .diag-size{color:var(--dim);font-size:11.5px;font-variant-numeric:tabular-nums}
+  .diag-more{margin-top:8px;border:1px solid #2a3b50;border-radius:8px;background:#0d151f;overflow:hidden}
+  .diag-more summary{cursor:pointer;padding:7px 9px;color:#8fc9ee;font-size:12px;font-weight:700;list-style:none}
+  .diag-more summary::-webkit-details-marker{display:none}
+  .diag-more summary::before{content:"▸ ";display:inline-block;width:12px}
+  .diag-more[open] summary::before{content:"▾ "}
+  .diag-more-body{padding:0 9px 9px}
+  .diag-hint{font-size:11.5px;color:var(--muted);margin-bottom:5px}
+  .diag-cmd{
+    display:block;margin:0 0 6px;padding:7px 8px;border-radius:6px;background:#0b121b;border:1px solid #26384e;
+    color:#9fd2ff;font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.45;
+    word-break:break-all;white-space:pre-wrap;
+  }
+  .privacy{margin-top:7px;color:#8493a6;font-size:11.5px;line-height:1.55}
+  /* margin-top:auto collapses to 0 once the modal content overflows; padding-top
+   * guarantees a comfortable gap above the bottom row in every state. */
+  .settings-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:30px}
+  /* Small unobtrusive bottom-left diagnostics entry (the point of this preview) */
+  .diag-small-btn{
+    appearance:none;background:transparent;border:1px solid transparent;border-radius:6px;
+    padding:3px 6px;margin-left:-6px;color:#7b8a9c;font-size:12px;line-height:1.4;font-weight:600;
+    cursor:pointer;transition:background .15s,color .15s,border-color .15s;
+  }
+  .diag-small-btn:hover:not(:disabled){background:#243141;border-color:#354a62;color:#b7cbe0}
+  .diag-small-btn:active:not(:disabled){transform:scale(.98)}
+  .diag-small-btn:disabled{opacity:.55;cursor:default}
+  .version-note{font-size:11.5px;color:#627184;letter-spacing:.2px}
+  /* Mirrors the injected main page's bottom placeholder (.scroll padding-bottom: 96px, src/adapter.js) */
+  .bottom-placeholder{height:96px;flex:0 0 auto}
+  @media (max-width:900px){
+    .demo{grid-template-columns:1fr;justify-items:center}
+    .intro{max-width:540px;text-align:left}
+    .device{height:760px;max-height:none}
+  }
+</style>
+</head>
+<body>
+<div class="demo">
+  <section class="intro">
+    <h1>面板设置里的<br>小号「导出日志」</h1>
+    <p>Framely 插件窗口仍然是「导出诊断」的主入口（大按钮）。在面板自身的设置对话框里，只保留一个放在<strong>左下角</strong>的 12px 幽灵样式「导出日志」小按钮，不影响主要设置项。</p>
+    <ul class="points">
+      <li>「完成」独占一行，使用与开关开启态一致的天蓝色；按下时变为还原按键同款深色略微提亮一档，外围带天蓝色围边。</li>
+      <li>下方一行：「还原」「更新」「卸载」；卸载保持危险色提示。最底部留出与主页面一致的空白占位。</li>
+      <li>点击左下角小按钮显示紧凑导出结果：已导出到下载文件夹、完整路径与复制按钮、下载诊断包，以及折叠的「其他取回方式」。</li>
+      <li>不会自动上传；诊断包含最近日志，可能包含局域网 URL，仅发送给可信维护者。</li>
+    </ul>
+    <div class="tools">
+      <span class="pill" id="statePill">设置页 · 未导出</span>
+      <button class="reset-btn" id="resetBtn" type="button">重置演示</button>
+    </div>
+  </section>
+
+  <main class="device">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="title">UmeFrame Quick Panel</div>
+          <div class="subtitle">手追控制 · 设置对话框设计预览</div>
+        </div>
+        <div class="gear" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </div>
+      </div>
+
+      <div class="settings-view">
+        <div class="settings-modal">
+          <div class="modal-head">
+            <h2>设置</h2>
+            <button class="close" type="button" aria-label="关闭" disabled>×</button>
+          </div>
+
+          <div class="field">
+            <label>语言</label>
+            <div class="select-mock"><span>中文（简体）</span><span>▾</span></div>
+          </div>
+          <div class="settings-row"><span>更新渠道</span><span class="val">稳定版 (Stable)</span></div>
+          <div class="settings-row"><span>防卡保护</span><span class="sw on" aria-hidden="true"></span></div>
+          <div class="settings-row"><span>找手加速（强制按钮）</span><span class="sw" aria-hidden="true"></span></div>
+          <div class="field" style="margin-top:12px;margin-bottom:0">
+            <label>控制器输入锁定时长</label>
+            <div class="range-mock"><i></i></div>
+          </div>
+
+          <button class="done-btn" type="button">完成</button>
+          <div class="btn-row">
+            <button class="soft-btn" type="button">还原</button>
+            <button class="soft-btn" type="button">更新</button>
+            <button class="soft-btn danger" type="button">卸载</button>
+          </div>
+          <div class="note">请使用软件内卸载：它会先用备份恢复所有 UmeFrame 文件并恢复原始状态。</div>
+
+          <div class="diag-compact" id="diagBox" hidden>
+            <div class="saved-line">已导出到：下载文件夹</div>
+            <div class="diag-path-row">
+              <code class="diag-path" id="diagPath">/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz</code>
+              <button class="mini-btn" id="copyPathBtn" type="button">复制路径</button>
+            </div>
+            <div class="diag-links">
+              <a class="diag-download" id="diagDownload" href="http://127.0.0.1:17872/api/diagnostics" target="_blank" rel="noopener">下载诊断包</a>
+              <span class="diag-size" id="diagSize">28.8 KiB</span>
+            </div>
+            <details class="diag-more" id="diagMore">
+              <summary>其他取回方式</summary>
+              <div class="diag-more-body">
+                <div class="diag-hint">在电脑上执行以下命令取回归档：</div>
+                <code class="diag-cmd" id="diagCmd">scp steamos@&lt;Frame-IP&gt;:/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz .</code>
+                <button class="mini-btn" id="copyCmdBtn" type="button">复制命令</button>
+                <div class="privacy">隐私提示：诊断包包含最近日志（journal / qam.log），其中可能含有局域网 URL 等本地网络信息。不会自动上传；请仅发送给可信的维护者，并在附加到 GitHub issue 前自行检查。</div>
+              </div>
+            </details>
+          </div>
+
+          <div class="settings-bottom">
+            <button class="diag-small-btn" id="exportBtn" type="button">导出日志</button>
+            <span class="version-note">v0.6.7 · by 无色之羽</span>
+          </div>
+          <div class="bottom-placeholder" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var exportBtn = $('exportBtn');
+  var diagBox = $('diagBox');
+  var statePill = $('statePill');
+  var busyTimer = null, copyTimer = null, copyCmdTimer = null;
+  var ARCHIVE_PATH = '/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz';
+
+  function setPill(text, ok) {
+    statePill.textContent = text;
+    statePill.classList.toggle('ok', !!ok);
+  }
+  function copyText(text, btn, idleLabel) {
+    if (!text) return;
+    function done() {
+      btn.textContent = '已复制';
+      clearTimeout(btn === $('copyPathBtn') ? copyTimer : copyCmdTimer);
+      var t = setTimeout(function () { btn.textContent = idleLabel; }, 1600);
+      if (btn === $('copyPathBtn')) copyTimer = t; else copyCmdTimer = t;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text) && done(); });
+        return;
+      }
+    } catch (e) {}
+    if (fallbackCopy(text)) done();
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  function resetDemo() {
+    clearTimeout(busyTimer); clearTimeout(copyTimer); clearTimeout(copyCmdTimer);
+    exportBtn.disabled = false;
+    exportBtn.textContent = '导出日志';
+    diagBox.hidden = true;
+    $('diagMore').open = false;
+    $('copyPathBtn').textContent = '复制路径';
+    $('copyCmdBtn').textContent = '复制命令';
+    setPill('设置页 · 未导出', false);
+  }
+  exportBtn.addEventListener('click', function () {
+    if (exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    exportBtn.textContent = '正在导出日志…';
+    diagBox.hidden = true;
+    setPill('打包中…', false);
+    busyTimer = setTimeout(function () {
+      exportBtn.disabled = false;
+      exportBtn.textContent = '导出日志';
+      $('diagPath').textContent = ARCHIVE_PATH;
+      $('diagCmd').textContent = 'scp steamos@<Frame-IP>:' + ARCHIVE_PATH + ' .';
+      $('diagMore').open = false;
+      diagBox.hidden = false;
+      setPill('已导出 · 紧凑结果', true);
+    }, 360);
+  });
+  $('copyPathBtn').addEventListener('click', function () {
+    copyText($('diagPath').textContent, $('copyPathBtn'), '复制路径');
+  });
+  $('copyCmdBtn').addEventListener('click', function () {
+    copyText($('diagCmd').textContent, $('copyCmdBtn'), '复制命令');
+  });
+  $('resetBtn').addEventListener('click', resetDemo);
+  resetDemo();
+})();
+</script>
+</body>
+</html>

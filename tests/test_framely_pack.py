@@ -16,7 +16,7 @@ import pack as pack_mod
 class PackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out = ROOT / ".tmp" / "test-pack" / "ume.umeframe-quick-panel-0.6.0.framely"
+        cls.out = ROOT / ".tmp" / "test-pack" / "ume.umeframe-quick-panel-0.6.7.framely"
         cls.out.parent.mkdir(parents=True, exist_ok=True)
         cls.path, cls.digest = pack_mod.pack(ROOT / "framely", cls.out)
 
@@ -80,15 +80,16 @@ class PackTests(unittest.TestCase):
             page = zf.read("page.js").decode("utf-8")
         self.assertGreater(len(page.encode("utf-8")), 2048, "page.js too small")
         self.assertIn("__framelyBridge", page)
-        self.assertIn("uninstallProgress", page)
-        self.assertIn("uninstall", page)
+        self.assertNotIn("uninstallProgress", page)
+        self.assertIn("nativeMenuHint", page)
+        self.assertIn("export_diagnostics", page)
         self.assertIn("Toggle semantics", page)
         self.assertIn("开关语义", page)
 
     def test_package_download_url_and_root_manifest_icon(self):
         root_manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(root_manifest["id"], "ume.umeframe-quick-panel")
-        self.assertEqual(root_manifest["version"], "0.6.0")
+        self.assertEqual(root_manifest["version"], "0.6.7")
         self.assertEqual(root_manifest["icon"], "icon.png")
         self.assertEqual(root_manifest["files"], {})
         self.assertNotIn("downloadUrl", root_manifest)

@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "generated": "2026-12-24T16:04:35Z",
+  "flavor": "pc-cross-zig-0.14.1",
+  "note": "Each diff patches exactly one pristine binary (sha256 below) to the recorded patched binary. If the installed binary's sha256 does not match, the entry must not be applied. 'builtin' entries ship in the panel package under device/patch/prebuilt/; 'url' is the asset location on the dedicated 'patches' GitHub Release.",
+  "entries": [
+    {
+      "id": "minty-1.2.0-arm64",
+      "variant": "minty",
+      "upstream": "Minty245/UmeFrame",
+      "version": "v1.2.0",
+      "backend": "cpu",
+      "arch": "arm64",
+      "builtin": true,
+      "files": {
+        "fht-trackerd": {
+          "install_path": "bin/fht-trackerd",
+          "pristine": {
+            "sha256": "ed52a70969a723559c780900e53d8e040731d6dc7a83fcbcfde97a328fcecfad",
+            "size": 1220024
+          },
+          "patched": {
+            "sha256": "7918856862a234e19a8afea7e4d0d52cadac326a3a84ddef7d03fb8e595d4ece",
+            "size": 1232736
+          },
+          "diff": {
+            "file": "diffs/minty-1.2.0-arm64-fht-trackerd.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/minty-1.2.0-arm64-fht-trackerd.bsdiff",
+            "sha256": "ec9ed9bdc440dddd9157a949f1f88acf621fc27793e7d089ddd6020455bf79a6",
+            "size": 67208,
+            "gzip_size": 67200
+          }
+        },
+        "driver_fht.so": {
+          "install_path": "driver/fht/bin/linuxarm64/driver_fht.so",
+          "pristine": {
+            "sha256": "892a529053df428294af1eef2005e17b58046b0f2093832ea2dbbb6b701e6637",
+            "size": 1071168
+          },
+          "patched": {
+            "sha256": "df411a561c0f542e677cf17efba0f1ac1a3bff84aaef9d74ca5ce967adf389d1",
+            "size": 1075792
+          },
+          "diff": {
+            "file": "diffs/driver-arm64.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/driver-arm64.bsdiff",
+            "sha256": "b5c49bd17e36c568ff14a64bdbfeca98b9d8a6d373dd15034bdaf4ed9e2060da",
+            "size": 56061,
+            "gzip_size": 56073
+          }
+        }
+      }
+    },
+    {
+      "id": "npz-1.2.0-arm64",
+      "variant": "npz",
+      "upstream": "wszyzs/UmeFrame-NPU-Temp",
+      "version": "1.2.0+cdsp_hmx.6d7162",
+      "backend": "npu",
+      "arch": "arm64",
+      "builtin": true,
+      "files": {
+        "fht-trackerd": {
+          "install_path": "bin/fht-trackerd",
+          "pristine": {
+            "sha256": "ad6730dd3e019f38eeedf01867cd5104bcc775983d5e44c48e0c06a856bd0937",
+            "size": 3717752
+          },
+          "patched": {
+            "sha256": "b63d149ac09bc9bb8642ca733336151ad79d1b2d8f386540ccea096e1b80c481",
+            "size": 3731968
+          },
+          "diff": {
+            "file": "diffs/npz-1.2.0-arm64-fht-trackerd.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/npz-1.2.0-arm64-fht-trackerd.bsdiff",
+            "sha256": "e9e08c80e835fd4dd9c21a7323acc41a3e1d3ab9695fa900b6fb809109e815b2",
+            "size": 103455,
+            "gzip_size": 103438
+          }
+        },
+        "driver_fht.so": {
+          "install_path": "driver/fht/bin/linuxarm64/driver_fht.so",
+          "pristine": {
+            "sha256": "892a529053df428294af1eef2005e17b58046b0f2093832ea2dbbb6b701e6637",
+            "size": 1071168
+          },
+          "patched": {
+            "sha256": "df411a561c0f542e677cf17efba0f1ac1a3bff84aaef9d74ca5ce967adf389d1",
+            "size": 1075792
+          },
+          "diff": {
+            "file": "diffs/driver-arm64.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/driver-arm64.bsdiff",
+            "sha256": "b5c49bd17e36c568ff14a64bdbfeca98b9d8a6d373dd15034bdaf4ed9e2060da",
+            "size": 56061,
+            "gzip_size": 56073
+          }
+        }
+      }
+    }
+  ]
+}

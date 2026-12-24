@@ -28,7 +28,7 @@ RUNTIME_STAGING = {
 }
 DEFAULT_REPO = 'wszyzs/umeframe-quick-panel'
 DEFAULT_DOWNLOAD_BASE = 'https://github.com/%s/releases/download' % DEFAULT_REPO
-DEFAULT_DOWNLOAD_URL = DEFAULT_DOWNLOAD_BASE + '/v0.6.0/ume.umeframe-quick-panel-0.6.0.framely'
+DEFAULT_DOWNLOAD_URL = DEFAULT_DOWNLOAD_BASE + '/v0.6.7/ume.umeframe-quick-panel-0.6.7.framely'
 
 
 def safe_path(path):

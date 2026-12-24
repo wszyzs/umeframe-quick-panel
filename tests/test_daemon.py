@@ -1,10 +1,13 @@
 import contextlib
 import hashlib
+import http.client
 import io
 import importlib.util
 import json
 import os
+import signal
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -59,6 +62,8 @@ class PanelTest(unittest.TestCase):
 
         os.environ["FHT_QAM_NO_SYSTEMCTL"] = "1"
         os.environ["FHT_QAM_TEST_NO_UNINSTALL"] = "1"
+        os.environ.pop("FRAMELY_PLUGIN_ID", None)
+        os.environ.pop("FHT_QAM_UME_PATH", None)
         os.environ["FHT_QAM_UME_VERSION"] = "1.2.0"
         os.environ["FHT_QAM_DRIVER_PATH"] = str(self.install / "driver_dummy.so")
         os.environ["FHT_QAM_TRACKER_PATH"] = str(share / "bin" / "fht-trackerd")
@@ -94,6 +99,19 @@ class PanelTest(unittest.TestCase):
                 return progress
             time.sleep(0.02)
         self.fail("uninstall did not finish: %r" % (self.panel.uninstall_progress(),))
+
+    def set_patch_versions(self, driver=None, tracker=None):
+        driver_path = Path(os.environ["FHT_QAM_DRIVER_PATH"])
+        driver_text = "hand_off_ controllers_with_hands_"
+        if driver is not None:
+            driver_text += " QP_PATCH_VERSION=%s" % driver
+        write(driver_path, driver_text, True)
+        tracker_path = Path(os.environ["FHT_QAM_TRACKER_PATH"])
+        tracker_text = "hand_off_left hand_force_left"
+        if tracker is not None:
+            tracker_text += " QP_PATCH_VERSION=%s" % tracker
+        write(tracker_path, tracker_text, True)
+        self.panel._patch_version_cache = {}
 
     # ---------- tests
     def test_gate_and_backup(self):
@@ -305,7 +323,7 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(self.panel.read_enabled())
         self.assertNotIn("hand_off_left", self.driver())
         self.assertNotIn("hand_off_left", self.conf())
-        self.assertIn("controllers_with_hands = true", self.driver())
+        self.assertNotIn("controllers_with_hands", self.driver())
         self.assertIn("# keep this comment", self.conf())
 
         polled = self.do("uninstall_progress")
@@ -359,6 +377,23 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(self.panel.backup.exists())
         self.assertTrue(unit.exists())  # helper stops the active unit before removing it
 
+    def test_uninstall_without_backup_clears_global_controllers_with_hands(self):
+        write(self.panel._driver_path(),
+              "# keep driver comment\ncontrollers_with_hands = false\nhand_off_left = 0\nkeep_me = yes\n")
+        self.panel.uninstall_stage_delay = 0
+        with mock.patch.object(self.panel, "_spawn_self_removal") as spawn:
+            r = self.do("uninstall")
+            self.assertTrue(r["ok"], r)
+            progress = self.wait_uninstall()
+        spawn.assert_called_once()
+        self.assertEqual(progress["phase"], "done")
+        self.assertEqual(progress["warning"], fht_qamd.UNINSTALL_NO_BACKUP_WARNING)
+        driver_text = self.driver()
+        self.assertNotIn("controllers_with_hands", driver_text)
+        self.assertNotIn("hand_off_left", driver_text)
+        self.assertIn("keep_me = yes", driver_text)
+        self.assertIn("# keep driver comment", driver_text)
+
     def test_uninstall_reports_done_after_resource_cleanup(self):
         self.apply()
         unit = self.home / ".config/systemd/user/fht-qam.service"
@@ -374,7 +409,7 @@ class PanelTest(unittest.TestCase):
         def record_progress(phase, pct, detail, done=False, error=None, warning=None):
             if phase == "done":
                 state["done_checked"] = True
-                self.assertTrue(state["spawned"])
+                self.assertFalse(state["spawned"])
                 self.assertFalse(self.install.exists())
                 self.assertFalse(self.panel.qp_cfg.exists())
                 self.assertFalse(self.panel.backup.exists())
@@ -388,6 +423,124 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(progress["phase"], "done")
         self.assertTrue(state["spawned"])
         self.assertTrue(state["done_checked"])
+
+    def test_uninstall_stage_delay_default_and_env_clamp(self):
+        self.assertEqual(fht_qamd.DEFAULT_UNINSTALL_STAGE_DELAY, 0.55)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FHT_QAM_UNINSTALL_STAGE_DELAY", None)
+            fresh = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+            self.assertAlmostEqual(fresh.uninstall_stage_delay, 0.55)
+            for raw, expected in (("0.12", 0.12), ("99", 5.0), ("-3", 0.0), ("bogus", 0.55), ("nan", 0.55)):
+                os.environ["FHT_QAM_UNINSTALL_STAGE_DELAY"] = raw
+                fresh = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+                self.assertAlmostEqual(fresh.uninstall_stage_delay, expected, msg=raw)
+
+    def test_uninstall_done_hold_keeps_api_alive_before_teardown_and_spawn(self):
+        self.apply()
+        self.panel.uninstall_stage_delay = 0
+        stop_event = threading.Event()
+        self.panel.injector_stop_event = stop_event
+        timeline = {}
+        real_set_progress = self.panel._set_uninstall_progress
+        real_stop_injector = self.panel._stop_injector_and_wait
+
+        def record_progress(phase, pct, detail, done=False, error=None, warning=None):
+            result = real_set_progress(phase, pct, detail, done=done, error=error, warning=warning)
+            if phase == "done":
+                timeline["done"] = time.monotonic()
+            return result
+
+        def stop_injector():
+            timeline["stop_start"] = time.monotonic()
+            real_stop_injector()
+            timeline["stop_end"] = time.monotonic()
+
+        def spawn():
+            timeline["spawn"] = time.monotonic()
+
+        with mock.patch.object(self.panel, "_set_uninstall_progress", side_effect=record_progress), \
+                mock.patch.object(self.panel, "_stop_injector_and_wait", side_effect=stop_injector), \
+                mock.patch.object(self.panel, "_spawn_self_removal", side_effect=spawn):
+            self.assertTrue(self.do("uninstall")["ok"])
+            polled = None
+            deadline = time.time() + 3
+            while time.time() < deadline:
+                polled = self.do("uninstall_progress")
+                if polled.get("uninstallProgress", {}).get("phase") == "done":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(polled["uninstallProgress"]["phase"], "done")
+            self.assertTrue(polled["uninstallProgress"]["done"])
+            self.assertEqual(polled["uninstallProgress"]["pct"], 100)
+            time.sleep(0.25)
+            mid = self.do("uninstall_progress")
+            self.assertTrue(mid["ok"])
+            self.assertEqual(mid["uninstallProgress"]["phase"], "done")
+            self.assertNotIn("stop_start", timeline)
+            self.assertNotIn("spawn", timeline)
+            self.assertFalse(stop_event.is_set())
+            progress = self.wait_uninstall(timeout=4)
+
+        self.assertEqual(progress["phase"], "done")
+        self.assertTrue(progress["done"])
+        self.assertIn("stop_start", timeline)
+        self.assertIn("spawn", timeline)
+        self.assertGreaterEqual(timeline["stop_start"] - timeline["done"], 1.05)
+        self.assertGreaterEqual(timeline["spawn"], timeline["stop_start"])
+        self.assertTrue(stop_event.is_set())
+
+    def test_sigterm_during_uninstall_done_hold_still_spawns_self_removal(self):
+        self.apply()
+        unit = self.home / ".config/systemd/user/fht-qam.service"
+        write(unit, "[Unit]\nDescription=test\n")
+        self.panel.uninstall_stage_delay = 0
+        stop_event = threading.Event()
+        cleanup_event = threading.Event()
+        cleanup_event.set()
+        self.panel.injector_stop_event = stop_event
+        self.panel.injector_cleanup_event = cleanup_event
+        server = mock.Mock()
+        commands = []
+        spawned = threading.Event()
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            for unit_file in self.panel._unit_files():
+                if unit_file.exists():
+                    unit_file.unlink()
+            spawned.set()
+            return mock.Mock(returncode=0)
+
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_UNINSTALL": "0"}), \
+                mock.patch.object(fht_qamd.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(self.do("uninstall")["ok"])
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                progress = self.panel.uninstall_progress()
+                if progress and progress.get("phase") == "done":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(self.panel.uninstall_progress()["phase"], "done")
+            self.assertTrue(self.panel._uninstall_active)
+            handler = fht_qamd.make_stop_handler(stop_event, [server])
+            started = time.monotonic()
+            handler(signal.SIGTERM, None)
+            self.assertTrue(stop_event.is_set())
+            fht_qamd.shutdown_background(self.panel, None, cleanup_event, server)
+            elapsed = time.monotonic() - started
+
+        self.assertTrue(spawned.is_set(), "self-removal was not spawned after SIGTERM")
+        self.assertFalse(unit.exists(), "self-removal unit cleanup did not complete")
+        self.assertEqual(len(commands), 1, commands)
+        script = commands[0][-1]
+        self.assertLess(script.index("stop fht-qam.service"), script.index("rm -f"))
+        self.assertLess(script.index("rm -f"), script.index("daemon-reload"))
+        self.assertIn(str(unit), script)
+        self.assertGreaterEqual(elapsed, 0.9)
+        self.assertLess(elapsed, 4.0)
+        self.assertEqual(self.panel.uninstall_progress()["phase"], "done")
+        self.assertFalse(self.panel._uninstall_active)
+        self.assertTrue(server.shutdown.called)
 
     def test_uninstall_cleanup_failure_keeps_backup_and_marker(self):
         self.apply()
@@ -425,6 +578,103 @@ class PanelTest(unittest.TestCase):
         self.assertLess(script.index("stop fht-qam.service"), script.index("rm -f"))
         self.assertLess(script.index("rm -f"), script.index("daemon-reload"))
         self.assertIn("fht-qam.service", script)
+        self.assertNotIn("framely", script)
+
+    def test_framely_plugin_marker_detection_and_env_override(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FRAMELY_PLUGIN_ID", None)
+            self.assertIsNone(self.panel.framely_plugin_id())
+            marker = self.install / fht_qamd.FRAMELY_MARKER_FILE
+            write(marker, "custom.framely-id\n")
+            self.assertEqual(self.panel.framely_plugin_id(), "custom.framely-id")
+            write(marker, '{"id": "json.framely-id"}\n')
+            self.assertEqual(self.panel.framely_plugin_id(), "json.framely-id")
+            write(marker, "../../not-a-plugin\n")
+            self.assertIsNone(self.panel.framely_plugin_id())
+            os.environ["FRAMELY_PLUGIN_ID"] = "env.framely-id"
+            self.assertEqual(self.panel.framely_plugin_id(), "env.framely-id")
+            os.environ["FRAMELY_PLUGIN_ID"] = "../bad"
+            self.assertIsNone(self.panel.framely_plugin_id())
+
+    def test_framely_self_removal_command_runs_after_cleanup_and_stop(self):
+        unit = self.home / ".config/systemd/user/fht-qam.service"
+        write(unit, "[Unit]\nDescription=test\n")
+        env = {"FHT_QAM_TEST_NO_UNINSTALL": "0", "FRAMELY_PLUGIN_ID": "custom.framely"}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(fht_qamd.subprocess, "run") as runner:
+            runner.return_value = mock.Mock(returncode=0)
+            self.panel._spawn_self_removal()
+        runner.assert_called_once()
+        cmd = runner.call_args[0][0]
+        self.assertEqual(cmd[0], "systemd-run")
+        script = cmd[-1]
+        stop_index = script.index("stop fht-qam.service")
+        remove_index = script.index("rm -f")
+        reload_index = script.index("daemon-reload")
+        framely_index = script.index("framely call plugin.uninstall")
+        self.assertLess(stop_index, remove_index)
+        self.assertLess(remove_index, reload_index)
+        self.assertLess(reload_index, framely_index)
+        self.assertIn(
+            "/var/lib/framely/current/bin/framely call plugin.uninstall '{\"plugin\":\"custom.framely\",\"force\":true}'",
+            script,
+        )
+        self.assertIn("timeout %d" % fht_qamd.FRAMELY_UNINSTALL_TIMEOUT, script)
+        self.assertIn("[ -x /var/lib/framely/current/bin/framely ]", script)
+
+    def test_framely_self_removal_fallback_includes_notification(self):
+        env = {"FHT_QAM_TEST_NO_UNINSTALL": "0", "FRAMELY_PLUGIN_ID": "fallback.framely"}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(fht_qamd.subprocess, "run", side_effect=OSError("no systemd-run")), \
+                mock.patch.object(fht_qamd.subprocess, "Popen") as popen:
+            self.panel._spawn_self_removal()
+        popen.assert_called_once()
+        args, kwargs = popen.call_args
+        fallback = args[0][-1]
+        self.assertLess(fallback.index("stop fht-qam.service"), fallback.index("rm -f"))
+        self.assertLess(fallback.index("rm -f"), fallback.index("framely call plugin.uninstall"))
+        self.assertIn("'{\"plugin\":\"fallback.framely\",\"force\":true}'", fallback)
+        self.assertTrue(kwargs.get("start_new_session"))
+
+    def test_non_framely_uninstall_self_removal_has_no_framely_call(self):
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_UNINSTALL": "0"}, clear=False), \
+                mock.patch.object(fht_qamd.subprocess, "run") as runner:
+            os.environ.pop("FRAMELY_PLUGIN_ID", None)
+            runner.return_value = mock.Mock(returncode=0)
+            self.panel._spawn_self_removal()
+        script = runner.call_args[0][0][-1]
+        self.assertNotIn("framely", script)
+        self.assertNotIn("timeout 20", script)
+
+    def test_framely_uninstall_shell_avoids_systemd_env_expansion(self):
+        script = self.panel._framely_uninstall_shell("custom.framely")
+        self.assertNotIn("_fht_fr", script)
+        self.assertNotIn("${", script)
+        self.assertRegex(
+            script,
+            r"timeout \d+ .*plugin\.uninstall.*; echo \"fht-qam: framely plugin\.uninstall rc=\$\?\";",
+        )
+
+    def test_uninstall_captures_framely_marker_before_cleanup(self):
+        write(self.install / fht_qamd.FRAMELY_MARKER_FILE, "marker.framely\n")
+        self.panel.uninstall_stage_delay = 0
+        calls = []
+
+        def spawn(*args):
+            calls.append(args)
+            self.assertFalse(self.install.exists())
+
+        with mock.patch.object(self.panel, "_spawn_self_removal", side_effect=spawn):
+            self.assertTrue(self.do("uninstall")["ok"])
+            progress = self.wait_uninstall()
+        self.assertEqual(progress["phase"], "done")
+        self.assertEqual(calls, [("marker.framely",)])
+
+    def test_root_installer_writes_framely_marker_only_in_framely_mode(self):
+        text = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn(".framely-managed", text)
+        self.assertIn("FRAMELY_PLUGIN_ID:-ume.umeframe-quick-panel", text)
+        self.assertIn('rm -f "$INSTALL_DIR/.framely-managed"', text)
 
     def test_restore_rejects_tampered_backup(self):
         self.apply()
@@ -470,6 +720,46 @@ class PanelTest(unittest.TestCase):
         repeat = restarted.action({"action": "restore_fresh"})
         self.assertTrue(repeat["ok"], repeat)
         self.assertFalse(repeat["restored"])
+
+    def test_restore_fresh_persists_defaults_when_called_directly(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.do("set_protection", disabled=True)
+        self.do("set_find_boost", on=True)
+        self.do("set_lang", lang="zh")
+        self.do("set_perm_off", side="left", on=True)
+        self.panel.act_restore_fresh()
+        raw = json.loads(self.panel.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(raw["cooldownMs"], fht_qamd.DEFAULT_COOLDOWN_MS)
+        self.assertFalse(raw["protectionDisabled"])
+        self.assertFalse(raw["findBoost"])
+        self.assertFalse(raw["permanentOffLeft"])
+        self.assertFalse(raw["modifiedApplied"])
+        self.assertEqual(raw["lang"], "en")
+        self.assertIsNone(raw["force"])
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        st = restarted.build_state()
+        self.assertEqual(st["cooldownMs"], fht_qamd.DEFAULT_COOLDOWN_MS)
+        self.assertFalse(st["protectionDisabled"])
+        self.assertEqual(st["lang"], "en")
+
+    def test_restore_only_cli_writes_default_state_file(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.do("set_protection", disabled=True)
+        self.do("set_lang", lang="zh")
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = fht_qamd.main(["--restore-only", "--home", str(self.home)])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertTrue(self.panel.state_file.is_file())
+        raw = json.loads(self.panel.state_file.read_text(encoding="utf-8"))
+        self.assertEqual(raw["cooldownMs"], fht_qamd.DEFAULT_COOLDOWN_MS)
+        self.assertFalse(raw["protectionDisabled"])
+        self.assertEqual(raw["lang"], "en")
+        self.assertFalse(raw["modifiedApplied"])
 
     def test_restore_fresh_handles_lost_state_and_residual_marker(self):
         driver_before = self.driver()
@@ -1138,6 +1428,853 @@ class PanelTest(unittest.TestCase):
             self.assertEqual(info["notes"], "beta notes")
         finally:
             os.environ.pop("FHT_QAM_UPDATE_FEED", None)
+
+    def _queue_update(self, version="0.2.1"):
+        pkg = self._update_package(version)
+        sig = hashlib.sha256(pkg).hexdigest()
+        self.panel.state()["updateInfo"] = {
+            "available": True, "latestVersion": version,
+            "downloadUrl": "https://example.invalid/pkg.tar.gz",
+            "sha256": sig, "assetName": "umeframe-quick-panel-%s.tar.gz" % version,
+        }
+        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
+        return pkg
+
+    def test_patch_version_detection_and_health(self):
+        self.assertEqual(fht_qamd.QP_PATCH_VERSION, "0.6.7")
+        st = self.panel.build_state()
+        self.assertFalse(st["patchMismatch"])
+        self.assertEqual(st["patchStatus"], "unpatched")
+        self.assertIsNone(st["patchActual"])
+        self.set_patch_versions("0.6.7", "0.6.7")
+        st = self.panel.build_state()
+        self.assertFalse(st["patchMismatch"])
+        self.assertEqual(st["patchStatus"], "ok")
+        self.assertEqual(st["patchActual"], "0.6.7")
+        self.assertEqual(st["patchExpected"], "0.6.7")
+        self.assertFalse(st["showPatchMismatchDialog"])
+
+        self.set_patch_versions("0.6.0", "0.6.0")
+        with self.assertLogs("fht-qam", level="WARNING") as logs:
+            self.panel.on_start()
+        st = self.panel.build_state()
+        self.assertTrue(st["patchMismatch"])
+        self.assertEqual(st["patchActual"], "0.6.0")
+        self.assertEqual(st["patchStatus"], "mismatch")
+        self.assertTrue(st["showPatchMismatchDialog"])
+        self.assertFalse(st["safeMode"])
+        self.assertTrue(any("native patch version mismatch" in line for line in logs.output), logs.output)
+
+        self.set_patch_versions("0.6.7", "0.6.0")
+        self.assertEqual(self.panel.build_state()["patchActual"], "mixed")
+        self.set_patch_versions(None, "0.6.0")
+        self.assertTrue(self.panel.build_state()["patchMismatch"])
+        write(Path(os.environ["FHT_QAM_DRIVER_PATH"]), "hand_off_ controllers_with_hands_ QP_PATCH_VERSION", True)
+        write(Path(os.environ["FHT_QAM_TRACKER_PATH"]), "hand_off_left hand_force_left", True)
+        self.panel._patch_version_cache = {}
+        self.assertEqual(self.panel.build_state()["patchActual"], "unknown")
+
+        server = fht_qamd.make_server(self.panel, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=3) as resp:
+                data = json.loads(resp.read())
+            self.assertTrue(data["patchMismatch"])
+            self.assertEqual(data["patchActual"], "unknown")
+            self.assertEqual(data["patchExpected"], "0.6.7")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_patch_mismatch_defer_safe_mode_is_persistent_and_read_only(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.set_patch_versions("0.6.0", "0.6.0")
+        self.panel.on_start()
+        self.panel.restore_files()
+        self.assertNotIn("controllers_with_hands_left", self.driver())
+        r = self.do("patch_mismatch_defer")
+        self.assertTrue(r["ok"], r)
+        st = r["state"]
+        self.assertTrue(st["safeMode"])
+        self.assertTrue(st["patchSafeMode"])
+        self.assertTrue(st["patchMismatchHandled"])
+        self.assertFalse(st["showPatchMismatchDialog"])
+
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        st2 = restarted.build_state()
+        self.assertTrue(st2["safeMode"])
+        self.assertFalse(st2["showPatchMismatchDialog"])
+        restarted.on_start()
+        self.assertNotIn("controllers_with_hands_left", self.driver())
+        self.assertNotIn("hand_force_left", self.conf())
+
+        for action, payload in (
+            ("set_master", {"on": False}),
+            ("force", {"side": "left"}),
+            ("backup_apply", {}),
+            ("set_perm_off", {"side": "left", "on": True}),
+            ("lang_sync", {}),
+        ):
+            res = self.do(action, **payload) if payload else self.do(action)
+            self.assertFalse(res["ok"], (action, res))
+            self.assertEqual(res.get("errorCode"), "safe_mode", (action, res))
+            self.assertIn("Safe mode", res["error"])
+        self.assertNotIn("controllers_with_hands_left", self.driver())
+
+    def test_restore_from_mismatch_and_reapply_recovers_safe_mode(self):
+        driver_before = self.driver()
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self.set_patch_versions("0.6.0", "0.6.0")
+        self.panel.on_start()
+        self.assertTrue(self.panel.build_state()["showPatchMismatchDialog"])
+        self.assertTrue(self.do("patch_mismatch_defer")["ok"])
+        self.assertEqual(self.do("set_master", on=False)["errorCode"], "safe_mode")
+
+        r = self.do("restore")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r.get("restored"), r)
+        st = r["state"]
+        self.assertFalse(st["modifiedApplied"])
+        self.assertFalse(st["safeMode"])
+        self.assertTrue(st["patchMismatchHandled"])
+        self.assertFalse(st["showPatchMismatchDialog"])
+        self.assertTrue(st["patchMismatch"])
+        self.assertEqual(self.driver(), driver_before)
+        self.assertFalse(self.panel.marker_present())
+
+        r = self.do("backup_apply")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["state"]["safeMode"])
+        self.assertTrue(r["state"]["modifiedApplied"])
+        self.assertTrue(self.do("set_master", on=False)["ok"])
+        self.assertFalse(self.panel.read_enabled())
+
+    def test_http_api_security_host_origin_and_content_type(self):
+        server = fht_qamd.make_server(self.panel, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def req(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            hdrs = {"Host": "127.0.0.1:%d" % port}
+            hdrs.update(headers or {})
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            out_headers = {k.lower(): v for k, v in resp.getheaders()}
+            status = resp.status
+            conn.close()
+            return status, out_headers, data
+
+        try:
+            status, headers, _ = req("GET", "/health")
+            self.assertEqual(status, 200)
+            self.assertNotIn("access-control-allow-origin", headers)
+            self.assertEqual(req("GET", "/api/state", headers={"Host": "evil.example"})[0], 403)
+            self.assertEqual(req("GET", "/api/state", headers={"Host": "127.0.0.1.evil.example"})[0], 403)
+            self.assertEqual(req("GET", "/api/state", headers={"Origin": "http://evil.example"})[0], 403)
+            self.assertEqual(req("POST", "/api/action", body=b'{"action":"opened"}',
+                                 headers={"Origin": "http://evil.example",
+                                          "Content-Type": "application/json"})[0], 403)
+            self.assertEqual(req("POST", "/api/action", body=b'{"action":"opened"}',
+                                 headers={"Origin": "null",
+                                          "Content-Type": "application/json"})[0], 200)
+            self.assertEqual(req("POST", "/api/action", body=b'{"action":"opened"}')[0], 415)
+            self.assertEqual(req("POST", "/api/action", body=b'{"action":"opened"}',
+                                 headers={"Content-Type": "text/plain"})[0], 415)
+            status, headers, _ = req(
+                "POST", "/api/action", body=b'{"action":"opened"}',
+                headers={"Origin": "http://127.0.0.1:%d" % port,
+                         "Content-Type": "application/json; charset=utf-8"},
+            )
+            self.assertEqual(status, 200)
+            self.assertNotIn("access-control-allow-origin", headers)
+            self.assertEqual(req("OPTIONS", "/api/action",
+                                 headers={"Origin": "http://evil.example"})[0], 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_http_api_allows_steam_ui_origin_with_cors(self):
+        server = fht_qamd.make_server(self.panel, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def req(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            hdrs = {"Host": "127.0.0.1:%d" % port}
+            hdrs.update(headers or {})
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            out_headers = {k.lower(): v for k, v in resp.getheaders()}
+            status = resp.status
+            conn.close()
+            return status, out_headers, data
+
+        try:
+            for origin in ("https://steamloopback.host", "http://steamloopback.host"):
+                # Cross-origin heartbeat GET must succeed and carry CORS headers.
+                status, headers, data = req("GET", "/health", headers={"Origin": origin})
+                self.assertEqual(status, 200, (origin, data))
+                self.assertTrue(json.loads(data)["ok"])
+                self.assertEqual(headers.get("access-control-allow-origin"), origin)
+                self.assertIn("origin", headers.get("vary", "").lower())
+                # State polling from the injected page.
+                status, headers, _ = req("GET", "/api/state", headers={"Origin": origin})
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get("access-control-allow-origin"), origin)
+                # CORS preflight for JSON POST.
+                status, headers, _ = req(
+                    "OPTIONS", "/api/action",
+                    headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                             "Access-Control-Request-Headers": "content-type"},
+                )
+                self.assertEqual(status, 204)
+                self.assertEqual(headers.get("access-control-allow-origin"), origin)
+                self.assertIn("POST", headers.get("access-control-allow-methods", ""))
+                self.assertIn("content-type", headers.get("access-control-allow-headers", "").lower())
+                # JSON action POST with the Steam UI origin is allowed.
+                status, headers, data = req(
+                    "POST", "/api/action", body=b'{"action":"ack_popups"}',
+                    headers={"Origin": origin, "Content-Type": "application/json"},
+                )
+                self.assertEqual(status, 200, (origin, data))
+                self.assertTrue(json.loads(data)["ok"])
+                self.assertEqual(headers.get("access-control-allow-origin"), origin)
+                # CSRF content-type guard still applies to allowed origins.
+                self.assertEqual(req(
+                    "POST", "/api/action", body=b'{"action":"ack_popups"}', headers={"Origin": origin}
+                )[0], 415)
+            # Foreign origins remain rejected, with no CORS grant.
+            for method, body, extra in (
+                ("GET", None, {}),
+                ("POST", b'{"action":"opened"}', {"Content-Type": "application/json"}),
+                ("OPTIONS", None, {"Access-Control-Request-Method": "POST"}),
+            ):
+                status, headers, _ = req(method, "/api/action" if method != "GET" else "/health",
+                                         body=body, headers={"Origin": "https://evil.example", **extra})
+                self.assertEqual(status, 403, (method, extra))
+                self.assertNotIn("access-control-allow-origin", headers)
+            # DNS-rebinding Host validation stays in force even with an allowed Origin.
+            self.assertEqual(req("GET", "/health", headers={
+                "Origin": "https://steamloopback.host", "Host": "evil.example",
+            })[0], 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_update_rejects_equal_or_older_version_unless_forced(self):
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False):
+            for version in ("0.2.0", "0.1.9"):
+                self._queue_update(version)
+                calls = []
+                self.panel._http_get = lambda url, dest, calls=calls: calls.append(url)
+                r = self.do("update_install")
+                self.assertFalse(r["ok"], (version, r))
+                self.assertIn("downgrade", r["error"].lower(), r)
+                self.assertEqual(calls, [])
+            self._queue_update("0.2.0")
+            r = self.do("update_install", force=True)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["installedVersion"], "0.2.0")
+
+    def test_update_restores_then_replays_after_new_daemon_boot(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self._queue_update("0.2.1")
+        seen = {}
+        real_restore = self.panel.restore_files
+        real_install = self.panel._install_files
+
+        def restore_spy():
+            seen["events"] = seen.get("events", []) + ["restore"]
+            raw = json.loads(self.panel.state_file.read_text(encoding="utf-8"))
+            seen["pending_during_restore"] = raw.get("updateReplayPending")
+            return real_restore()
+
+        def install_spy(src_dev, pkg_ver):
+            seen["events"].append("install")
+            seen["driver_before_install"] = self.driver()
+            seen["conf_before_install"] = self.conf()
+            return real_install(src_dev, pkg_ver)
+
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False), \
+                mock.patch.object(self.panel, "restore_files", side_effect=restore_spy), \
+                mock.patch.object(self.panel, "_install_files", side_effect=install_spy):
+            r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(seen["events"], ["restore", "install"])
+        self.assertTrue(seen["pending_during_restore"])
+        self.assertNotIn("controllers_with_hands_left", seen["driver_before_install"])
+        self.assertNotIn("hand_force_left", seen["conf_before_install"])
+        st = self.panel.build_state()
+        self.assertTrue(st["updateLocked"])
+        self.assertTrue(st["updateReplayPending"])
+        self.assertEqual(st["updatePhase"], "replay_pending")
+        self.assertEqual(self.do("force", side="right").get("errorCode"), "update_locked")
+        self.assertEqual(self.do("set_master", on=False).get("errorCode"), "update_locked")
+
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        self.assertTrue(restarted.build_state()["updateLocked"])
+        with mock.patch.object(restarted, "apply_restart_protection") as protection:
+            restarted.on_start()
+            protection.assert_not_called()
+        st2 = restarted.build_state()
+        self.assertFalse(st2["updateLocked"])
+        self.assertFalse(st2["updateReplayPending"])
+        self.assertEqual(st2["updatePhase"], "idle")
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.assertIn("controllers_with_hands_right = true", self.driver())
+        self.assertIn("hand_force_left = 1", self.conf())
+        self.assertIn("hand_force_right = 0", self.conf())
+
+    def test_update_crash_after_restore_resumes_replay_on_boot(self):
+        class CrashError(BaseException):
+            pass
+
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self._queue_update("0.2.1")
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False), \
+                mock.patch.object(self.panel, "_install_files", side_effect=CrashError("simulated crash")):
+            with self.assertRaises(CrashError):
+                self.do("update_install")
+        raw = json.loads(self.panel.state_file.read_text(encoding="utf-8"))
+        self.assertTrue(raw["updateReplayPending"])
+        self.assertTrue(raw["modifiedApplied"])
+        self.assertIsNotNone(raw["force"])
+        self.assertNotIn("controllers_with_hands_left", self.driver())
+        self.assertFalse((self.install / "fht_qamd.py").exists())
+
+        restarted = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        restarted.load_state()
+        self.assertTrue(restarted.build_state()["updateLocked"])
+        with mock.patch.object(restarted, "apply_restart_protection") as protection:
+            restarted.on_start()
+            protection.assert_not_called()
+        st = restarted.build_state()
+        self.assertFalse(st["updateLocked"])
+        self.assertFalse(st["updateReplayPending"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.assertIn("hand_force_left = 1", self.conf())
+
+    def test_update_install_failure_rolls_back_by_replaying_settings(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self._queue_update("0.2.1")
+        seen = {}
+
+        def fail_install(src_dev, pkg_ver):
+            seen["driver"] = self.driver()
+            seen["conf"] = self.conf()
+            raise OSError("simulated install failure")
+
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False), \
+                mock.patch.object(self.panel, "_install_files", side_effect=fail_install):
+            r = self.do("update_install")
+        self.assertFalse(r["ok"])
+        self.assertIn("update install failed", r["error"])
+        self.assertNotIn("controllers_with_hands_left", seen["driver"])
+        self.assertNotIn("hand_force_left", seen["conf"])
+        self.assertIn("controllers_with_hands_left = false", self.driver())
+        self.assertIn("hand_force_left = 1", self.conf())
+        st = self.panel.build_state()
+        self.assertFalse(st["updateLocked"])
+        self.assertFalse(st["updateReplayPending"])
+        self.assertFalse(st["updateRecoveryRequired"])
+
+    def test_update_rollback_failure_sets_loud_recovery_state(self):
+        self.apply()
+        self.do("set_cooldown", sec=30)
+        self.assertTrue(self.do("force", side="left")["ok"])
+        self._queue_update("0.2.1")
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False), \
+                mock.patch.object(self.panel, "_install_files", side_effect=OSError("install broke")), \
+                mock.patch.object(self.panel, "_apply_side_keys", side_effect=RuntimeError("replay broke")):
+            r = self.do("update_install")
+        self.assertFalse(r["ok"])
+        self.assertIn("update failed; reinstall required", r["error"])
+        st = r["state"]
+        self.assertTrue(st["updateRecoveryRequired"])
+        self.assertEqual(st["updateError"], "update failed; reinstall required")
+        self.assertFalse(st["updateLocked"])
+
+    def test_update_without_backup_skips_restore(self):
+        self._queue_update("0.2.1")
+        with mock.patch.dict(os.environ, {"FHT_QAM_TEST_NO_SERVICE_RESTART": "1"}, clear=False), \
+                mock.patch.object(self.panel, "restore_files") as restore:
+            r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        restore.assert_not_called()
+        self.assertEqual((self.install / "fht_qamd.py").read_bytes(), b"NEW-DAEMON")
+        st = self.panel.build_state()
+        self.assertFalse(st["updateLocked"])
+        self.assertFalse(st["updateReplayPending"])
+        self.assertEqual(st["updatePhase"], "idle")
+
+    def test_export_diagnostics_archive_layout_retention_and_download(self):
+        self.apply()
+        write(self.panel.qp_cfg / "qam.log", "LOG-LINE\n")
+        write(self.panel.ume_cfg / "handtracking.conf", "enabled = 1\n")
+        self.do("set_cooldown", sec=30)
+        with mock.patch.object(self.panel, "_collect_journal", return_value=("JOURNAL-LINE\n", None)):
+            r = self.do("export_diagnostics")
+        self.assertTrue(r["ok"], r)
+        path = Path(r["path"])
+        expected_dir = (self.home / "Downloads").resolve()
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.parent, expected_dir)
+        self.assertEqual(r["bytes"], path.stat().st_size)
+        self.assertTrue(path.name.startswith("fht-qam-diagnostics-"))
+        self.assertTrue(path.name.endswith(".tar.gz"))
+        with tarfile.open(path, "r:gz") as tf:
+            names = set(tf.getnames())
+            for name in ("state.json", "driver.txt", "handtracking.conf", "qam.log", "journal.txt"):
+                self.assertIn(name, names)
+            self.assertIn("LOG-LINE", tf.extractfile("qam.log").read().decode("utf-8"))
+            self.assertIn("JOURNAL-LINE", tf.extractfile("journal.txt").read().decode("utf-8"))
+
+        self.set_patch_versions("0.6.0", "0.6.0")
+        self.panel.on_start()
+        self.assertTrue(self.do("patch_mismatch_defer")["ok"])
+        with mock.patch.object(self.panel, "_collect_journal", return_value=("J2\n", None)):
+            r2 = self.do("export_diagnostics")
+        self.assertTrue(r2["ok"], r2)
+        time.sleep(0.01)
+        with mock.patch.object(self.panel, "_collect_journal", return_value=("J3\n", None)):
+            r3 = self.do("export_diagnostics")
+        self.assertTrue(r3["ok"], r3)
+        files = sorted(expected_dir.glob("fht-qam-diagnostics-*.tar.gz"))
+        self.assertEqual(len(files), 2)
+        self.assertFalse(path.exists())
+        self.assertTrue(Path(r3["path"]).exists())
+
+        server = fht_qamd.make_server(self.panel, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/diagnostics" % port, timeout=3) as resp:
+                body = resp.read()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "application/gzip")
+                self.assertIn("attachment", resp.headers.get("Content-Disposition", ""))
+                self.assertIn(Path(r3["path"]).name, resp.headers.get("Content-Disposition", ""))
+            self.assertEqual(body, Path(r3["path"]).read_bytes())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_export_diagnostics_size_cap_and_journal_warning(self):
+        write(self.panel.qp_cfg / "qam.log", b"A" * (6 * 1024 * 1024), binary=True)
+        with mock.patch.object(self.panel, "_collect_journal", return_value=("", "journalctl not available")):
+            r = self.do("export_diagnostics")
+        self.assertTrue(r["ok"], r)
+        self.assertLessEqual(r["bytes"], fht_qamd.DIAGNOSTICS_MAX_BYTES)
+        self.assertLessEqual(Path(r["path"]).stat().st_size, fht_qamd.DIAGNOSTICS_MAX_BYTES)
+        self.assertIn("journalctl not available", r.get("warning", ""))
+        with tarfile.open(Path(r["path"]), "r:gz") as tf:
+            self.assertIn("qam.log", tf.getnames())
+
+    # ---------- UmeFrame detection + not-found + backup-missing flows
+    def test_ume_detect_registry_custom_root(self):
+        custom = self.home / "custom-ume"
+        write(custom / "bin" / "fht-trackerd", "hand_off_left hand_force_left", True)
+        write(custom / "bin" / "fht_settings", "CUSTOM-SETTINGS", True)
+        write(custom / "share" / "fht_settings" / "settings.rml", "CUSTOM-RML")
+        write(custom / "share" / "fht_settings" / "fonts" / "simhei.ttf", "CUSTOM-FONT", True)
+        write(custom / "driver" / "fht" / "bin" / "linux_arm64" / "driver_fht.so",
+              "hand_off_ controllers_with_hands_", True)
+        runtime = self.home / "SteamVR"
+        write(runtime / "bin" / "vrpathreg.sh", "#!/bin/sh\n")
+        write(self.home / ".config" / "openvr" / "openvrpaths.vrpath", json.dumps({
+            "runtime": [str(runtime)],
+            "external_drivers": [str(custom / "driver" / "fht")],
+        }))
+        show_out = (
+            "Runtime path      : %s\nConfig path       : %s\n"
+            "External drivers  :\n\t%s\n"
+        ) % (runtime, self.home / ".config" / "openvr", custom / "driver" / "fht")
+        self.panel._ume_cache = None
+        with mock.patch.object(self.panel, "_run", return_value=(0, show_out, "")) as run:
+            st = self.panel.build_state()
+        self.assertTrue(st["umeInstalled"])
+        self.assertEqual(Path(st["umePath"]), custom)
+        self.assertTrue(run.called)
+        self.assertTrue(any("show" in c[0][0] for c in run.call_args_list), run.call_args_list)
+        # Backup capture + language apply resolve through the detected root.
+        self.apply()
+        man = json.loads((self.panel.backup / "manifest.json").read_text(encoding="utf-8"))
+        ents = {e["rel"]: e for e in man["files"]}
+        self.assertTrue(ents[".local/share/frame-hand-tracking/bin/fht_settings"]["existed"])
+        self.assertEqual(ents[".local/share/frame-hand-tracking/bin/fht_settings"]["sha256"],
+                         hashlib.sha256(b"CUSTOM-SETTINGS").hexdigest())
+        self.assertTrue(self.do("set_lang", lang="zh")["ok"])
+        r = self.do("lang_sync")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((custom / "bin" / "fht_settings").read_text(encoding="utf-8"), "ZHSETTINGS")
+        self.assertEqual((custom / "share" / "fht_settings" / "settings.rml").read_text(encoding="utf-8"), "ZH-RML")
+        # config files stay at the fixed XDG location
+        self.assertTrue((self.home / ".config" / "frame-hand-tracking" / "driver.txt").is_file())
+
+    def test_ume_detect_systemd_execstart_custom_root(self):
+        custom = self.home / "opt-ume"
+        write(custom / "bin" / "fht-trackerd", "hand_off_left hand_force_left", True)
+        write(self.home / ".config" / "systemd" / "user" / "fht-trackerd.service",
+              "[Service]\nExecStart=%h/opt-ume/bin/fht-trackerd\n")
+        self.panel._ume_cache = None
+        with mock.patch.object(self.panel, "_run", return_value=(127, "", "not found")):
+            st = self.panel.build_state()
+        self.assertTrue(st["umeInstalled"])
+        self.assertEqual(Path(st["umePath"]), custom)
+
+    def test_ume_detect_env_override(self):
+        custom = self.home / "env-ume"
+        write(custom / "bin" / "fht-trackerd", "x", True)
+        with mock.patch.dict(os.environ, {"FHT_QAM_UME_PATH": str(custom)}):
+            self.panel._ume_cache = None
+            st = self.panel.build_state()
+        self.assertTrue(st["umeInstalled"])
+        self.assertEqual(Path(st["umePath"]), custom)
+        missing = self.home / "does-not-exist"
+        with mock.patch.dict(os.environ, {"FHT_QAM_UME_PATH": str(missing)}):
+            st = self.panel.build_state()
+        self.assertFalse(st["umeInstalled"])
+        self.assertEqual(Path(st["umePath"]), missing)
+
+    def test_official_uninstall_keeps_config_not_installed(self):
+        import shutil
+        self.apply()
+        self.assertTrue(self.panel.build_state()["umeInstalled"])
+        shutil.rmtree(self.home / ".local" / "share" / "frame-hand-tracking")
+        self.panel._ume_cache = None
+        driver_before = self.driver()
+        conf_before = self.conf()
+        self.panel.on_start()
+        # not-found mode must not replay/write UmeFrame files on start
+        self.assertEqual(self.driver(), driver_before)
+        self.assertEqual(self.conf(), conf_before)
+        st = self.panel.build_state()
+        self.assertFalse(st["umeInstalled"])
+        self.assertEqual(Path(st["umePath"]), self.home / ".local" / "share" / "frame-hand-tracking")
+        self.assertTrue((self.home / ".config" / "frame-hand-tracking" / "handtracking.conf").is_file())
+        for action, extra in (("set_master", {"on": False}), ("backup_apply", {}),
+                              ("force", {"side": "left"}), ("set_perm_off", {"side": "left"}),
+                              ("restore", {}), ("restore_fresh", {})):
+            r = self.do(action, **extra)
+            self.assertFalse(r["ok"], action)
+            self.assertEqual(r.get("errorCode"), "ume_not_found", action)
+        # panel-level actions stay available
+        self.assertTrue(self.do("set_lang", lang="zh")["ok"])
+        # uninstall stays available even when UmeFrame is not detected
+        self.panel.uninstall_stage_delay = 0
+        r = self.do("uninstall")
+        self.assertTrue(r["ok"], r)
+        self.wait_uninstall()
+        progress = self.panel.uninstall_progress()
+        self.assertTrue(progress.get("done"), progress)
+        self.assertIsNone(progress.get("error"))
+        # nothing resurrected in the removed install dir
+        self.assertFalse((self.home / ".local" / "share" / "frame-hand-tracking" / "bin" / "fht_settings").exists())
+
+    def test_backup_missing_dialog_continue_path(self):
+        import shutil
+        self.apply()
+        shutil.rmtree(self.panel.backup)
+        st = self.panel.build_state()
+        self.assertTrue(st["backupMissing"])
+        self.assertTrue(st["modifiedApplied"])
+        self.assertIsNone(st["backupMissingChoice"])
+        self.assertTrue(st["showBackupMissingDialog"])
+        self.assertTrue(st["safeMode"])
+        self.assertEqual(st["safeModeReason"], "backupMissing")
+        # undecided → writes are read-only
+        self.assertEqual(self.do("set_master", on=False)["errorCode"], "safe_mode")
+        self.assertEqual(self.do("backup_apply")["errorCode"], "safe_mode")
+        # choose 是 → continue
+        r = self.do("backup_missing_choice", choice="continue")
+        self.assertTrue(r["ok"], r)
+        st = r["state"]
+        self.assertEqual(st["backupMissingChoice"], "continue")
+        self.assertFalse(st["showBackupMissingDialog"])
+        self.assertFalse(st["safeMode"])
+        self.assertIsNone(st["safeModeReason"])
+        self.assertTrue(self.do("set_master", on=False)["ok"])
+        # restore rejected (no backup), but apply-and-backup is allowed and re-captures baseline
+        r = self.do("restore")
+        self.assertFalse(r["ok"])
+        self.assertNotEqual(r.get("errorCode"), "safe_mode")
+        r = self.do("backup_apply")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["state"]["backupExists"])
+        self.assertFalse(r["state"]["backupMissing"])
+        # A fresh baseline was captured: the previous decision is cleared so a
+        # future missing backup asks again (checkbox was not ticked).
+        self.assertIsNone(r["state"]["backupMissingChoice"])
+        panel2 = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        loaded = panel2.load_state()
+        self.assertIsNone(loaded["backupMissingChoice"])
+
+    def test_backup_missing_suppress_checkbox_persists(self):
+        import shutil
+        self.apply()
+        shutil.rmtree(self.panel.backup)
+        r = self.do("backup_missing_choice", choice="continue", suppress=True)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["state"]["backupMissingNeverShow"])
+        self.assertFalse(r["state"]["showBackupMissingDialog"])
+        r = self.do("backup_apply")
+        self.assertTrue(r["ok"], r)
+        # ticking "Don't show this message again" keeps the decision across a rebuild
+        self.assertEqual(r["state"]["backupMissingChoice"], "continue")
+        self.assertTrue(r["state"]["backupMissingNeverShow"])
+        shutil.rmtree(self.panel.backup)
+        st = self.panel.build_state()
+        self.assertTrue(st["backupMissing"])
+        self.assertFalse(st["showBackupMissingDialog"])
+        self.assertFalse(st["safeMode"])
+        self.assertEqual(st["backupMissingChoice"], "continue")
+        panel2 = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        loaded = panel2.load_state()
+        self.assertTrue(loaded["backupMissingNeverShow"])
+        self.assertEqual(loaded["backupMissingChoice"], "continue")
+
+    def test_backup_missing_dialog_suppressed_when_damaged(self):
+        self.apply()
+        (self.panel.backup / "manifest.json").unlink()
+        (self.panel.backup / "marker").write_text("1", encoding="utf-8")
+        st = self.panel.build_state()
+        self.assertTrue(st["backupMissing"])
+        self.assertTrue(st["damaged"])
+        self.assertFalse(st["showBackupMissingDialog"])
+        # resolving the damaged state (no marker) brings the dialog back
+        (self.panel.backup / "marker").unlink()
+        st = self.panel.build_state()
+        self.assertFalse(st["damaged"])
+        self.assertTrue(st["showBackupMissingDialog"])
+
+    def test_backup_missing_dialog_safe_path_persists(self):
+        import shutil
+        self.apply()
+        shutil.rmtree(self.panel.backup)
+        r = self.do("backup_missing_choice", choice="safe")
+        self.assertTrue(r["ok"], r)
+        st = r["state"]
+        self.assertEqual(st["backupMissingChoice"], "safe")
+        self.assertFalse(st["showBackupMissingDialog"])
+        self.assertTrue(st["backupMissing"])
+        self.assertTrue(st["safeMode"])
+        self.assertEqual(st["safeModeReason"], "backupMissing")
+        self.assertEqual(self.do("set_master", on=False)["errorCode"], "safe_mode")
+        self.assertEqual(self.do("backup_apply")["errorCode"], "safe_mode")
+        # restore attempt is allowed through to the action and fails (no backup)
+        r = self.do("restore")
+        self.assertFalse(r["ok"])
+        self.assertNotEqual(r.get("errorCode"), "safe_mode")
+        # restart: still safe mode, dialog never re-shows
+        panel2 = fht_qamd.QuickPanel(home=self.home, install_dir=self.install)
+        panel2.load_state()
+        panel2.on_start()
+        st2 = panel2.build_state()
+        self.assertEqual(st2["backupMissingChoice"], "safe")
+        self.assertFalse(st2["showBackupMissingDialog"])
+        self.assertTrue(st2["safeMode"])
+        self.assertEqual(st2["safeModeReason"], "backupMissing")
+        self.assertTrue(st2["modifiedApplied"])
+        self.assertFalse(st2["backupExists"])
+        self.assertEqual(panel2.action({"action": "set_master", "on": False}).get("errorCode"), "safe_mode")
+        # uninstall stays available in safe mode
+        panel2.uninstall_stage_delay = 0
+        r = panel2.action({"action": "uninstall"})
+        self.assertTrue(r["ok"], r)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            prog = panel2.uninstall_progress()
+            if prog and prog.get("done") and not panel2._uninstall_active:
+                break
+            time.sleep(0.02)
+        self.assertTrue(panel2.uninstall_progress().get("done"))
+
+    def test_invalid_backup_missing_choice_rejected(self):
+        self.apply()
+        r = self.do("backup_missing_choice", choice="bogus")
+        self.assertFalse(r["ok"])
+        # backup still exists → nothing to decide
+        r = self.do("backup_missing_choice", choice="continue")
+        self.assertFalse(r["ok"])
+
+    def test_parse_vrpathreg_drivers_variants(self):
+        parse = fht_qamd.parse_vrpathreg_drivers
+        linux = (
+            "Runtime path : /home/s/.steam/steam/steamapps/common/SteamVR\n"
+            "Config path  : /home/s/.config/openvr\n"
+            "External drivers :\n"
+            "\t/home/s/custom-ume/driver/fht\n"
+            "\t/home/s/other/driver\n"
+        )
+        self.assertEqual(parse(linux), ["/home/s/custom-ume/driver/fht", "/home/s/other/driver"])
+        windows = (
+            "Runtime path      : C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\n"
+            "External drivers  :\n"
+            "    C:\\Users\\x\\AppData\\Local\\FrameHandTracking\\driver\\fht\n"
+        )
+        self.assertEqual(parse(windows), ["C:\\Users\\x\\AppData\\Local\\FrameHandTracking\\driver\\fht"])
+        inline = "External drivers: /opt/ume/driver/fht\n"
+        self.assertEqual(parse(inline), ["/opt/ume/driver/fht"])
+        fallback = "random header\n/opt/ume/driver/fht\n/opt/unrelated/driver\n"
+        self.assertEqual(parse(fallback), ["/opt/ume/driver/fht"])
+        self.assertEqual(parse("nothing here"), [])
+
+
+class FakeCDPWebSocket:
+    instances = []
+    failing_teardown_urls = set()
+    stall = False
+
+    def __init__(self, url, timeout=None):
+        self.url = url
+        self.timeout = timeout
+        self.sock = None
+        self.messages = []
+        self.events = []
+        self.closed = False
+        FakeCDPWebSocket.instances.append(self)
+
+    def connect(self):
+        pass
+
+    def send(self, text):
+        msg = json.loads(text)
+        self.messages.append(msg)
+        self.events.append(("send", msg["params"]["expression"]))
+
+    def recv(self, timeout=5.0):
+        if not self.messages:
+            raise TimeoutError("no message")
+        msg = self.messages[-1]
+        expr = msg["params"]["expression"]
+        if self.stall:
+            time.sleep(min(float(timeout or 0.05), 0.03))
+            raise TimeoutError("stalled websocket")
+        if expr == fht_qamd.INJECTOR_TEARDOWN_JS and self.url in FakeCDPWebSocket.failing_teardown_urls:
+            raise RuntimeError("simulated teardown failure")
+        return json.dumps({"id": msg["id"], "result": {"result": {"type": "boolean", "value": True}}})
+
+    def close(self):
+        self.closed = True
+        self.events.append(("close", None))
+
+
+class InjectorTeardownTests(unittest.TestCase):
+    def setUp(self):
+        FakeCDPWebSocket.instances = []
+        FakeCDPWebSocket.failing_teardown_urls = set()
+        FakeCDPWebSocket.stall = False
+        self.urls = ["ws://127.0.0.1:9333/devtools/page/1", "ws://127.0.0.1:9333/devtools/page/2"]
+
+    def wait_for_injection(self, injector, count, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if len(FakeCDPWebSocket.instances) >= count and all(w.messages for w in FakeCDPWebSocket.instances):
+                return
+            time.sleep(0.01)
+        self.fail("injector did not establish test connections")
+
+    def test_injector_stop_evaluates_teardown_before_closing_each_ws(self):
+        injector = fht_qamd.Injector(ROOT / "device" / "fht_qam.js", [9333], interval=0.05)
+        with mock.patch.object(fht_qamd, "discover_cdp_targets", return_value=self.urls), \
+                mock.patch.object(fht_qamd, "WebSocket", FakeCDPWebSocket):
+            injector.start()
+            self.wait_for_injection(injector, len(self.urls))
+            injector.stop_event.set()
+            injector.join(timeout=3.0)
+        self.assertFalse(injector.is_alive())
+        self.assertTrue(injector.cleanup_event.is_set())
+        by_url = {w.url: w for w in FakeCDPWebSocket.instances}
+        self.assertEqual(set(by_url), set(self.urls))
+        for url in self.urls:
+            ws = by_url[url]
+            exprs = [m["params"]["expression"] for m in ws.messages]
+            self.assertEqual(exprs.count(fht_qamd.INJECTOR_TEARDOWN_JS), 1, url)
+            self.assertTrue(ws.closed, url)
+            self.assertLess(
+                ws.events.index(("send", fht_qamd.INJECTOR_TEARDOWN_JS)),
+                ws.events.index(("close", None)),
+            )
+
+    def test_injector_stop_logs_teardown_failure_and_still_closes(self):
+        FakeCDPWebSocket.failing_teardown_urls = {self.urls[1]}
+        injector = fht_qamd.Injector(ROOT / "device" / "fht_qam.js", [9333], interval=0.05)
+        with mock.patch.object(fht_qamd, "discover_cdp_targets", return_value=self.urls), \
+                mock.patch.object(fht_qamd, "WebSocket", FakeCDPWebSocket), \
+                self.assertLogs("fht-qam", level="WARNING") as logs:
+            injector.start()
+            self.wait_for_injection(injector, len(self.urls))
+            injector.stop_event.set()
+            injector.join(timeout=3.0)
+        self.assertFalse(injector.is_alive())
+        self.assertTrue(injector.cleanup_event.is_set())
+        self.assertTrue(any("injector teardown" in line for line in logs.output), logs.output)
+        for ws in FakeCDPWebSocket.instances:
+            self.assertTrue(ws.closed, ws.url)
+            exprs = [m["params"]["expression"] for m in ws.messages]
+            self.assertIn(fht_qamd.INJECTOR_TEARDOWN_JS, exprs, ws.url)
+
+    def test_teardown_timeout_is_bounded_across_all_connections(self):
+        FakeCDPWebSocket.stall = True
+        fakes = [FakeCDPWebSocket(url) for url in self.urls]
+        injector = fht_qamd.Injector(ROOT / "device" / "fht_qam.js", [9333], interval=0.05)
+        injector._conns = {ws.url: ws for ws in fakes}
+        started = time.monotonic()
+        injector._teardown_connections(timeout=0.3)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.8)
+        for ws in fakes:
+            self.assertTrue(ws.closed, ws.url)
+            exprs = [m["params"]["expression"] for m in ws.messages]
+            self.assertIn(fht_qamd.INJECTOR_TEARDOWN_JS, exprs, ws.url)
+        self.assertEqual(injector._conns, {})
+
+    def test_teardown_timeout_is_clamped_below_two_seconds(self):
+        fakes = [FakeCDPWebSocket(url) for url in self.urls]
+        injector = fht_qamd.Injector(ROOT / "device" / "fht_qam.js", [9333], interval=0.05)
+        injector._conns = {ws.url: ws for ws in fakes}
+        with mock.patch.object(injector, "_evaluate", side_effect=RuntimeError("stop")) as evaluate:
+            injector._teardown_connections(timeout=99)
+        self.assertEqual(evaluate.call_count, len(self.urls))
+        for call in evaluate.call_args_list:
+            self.assertLessEqual(call.kwargs["timeout"], 2.0)
+        self.assertEqual(injector._conns, {})
+
+    def test_sigterm_handler_stops_injector_and_shuts_down_server(self):
+        injector = fht_qamd.Injector(ROOT / "device" / "fht_qam.js", [9333], interval=0.05)
+        server = mock.Mock()
+        handler = fht_qamd.make_stop_handler(injector.stop_event, [server])
+        with mock.patch.object(fht_qamd, "discover_cdp_targets", return_value=self.urls[:1]), \
+                mock.patch.object(fht_qamd, "WebSocket", FakeCDPWebSocket):
+            injector.start()
+            self.wait_for_injection(injector, 1)
+            handler(signal.SIGTERM, None)
+            self.assertTrue(injector.stop_event.is_set())
+            self.assertTrue(injector.cleanup_event.wait(timeout=2.0))
+            injector.join(timeout=1.0)
+            deadline = time.time() + 1.0
+            while time.time() < deadline and not server.shutdown.called:
+                time.sleep(0.01)
+        self.assertFalse(injector.is_alive())
+        self.assertTrue(server.shutdown.called)
+        ws = FakeCDPWebSocket.instances[0]
+        self.assertTrue(ws.closed)
+        self.assertIn(fht_qamd.INJECTOR_TEARDOWN_JS, [m["params"]["expression"] for m in ws.messages])
 
 
 if __name__ == "__main__":

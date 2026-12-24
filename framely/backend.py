@@ -40,10 +40,15 @@ def stop_daemon(context):
     restore_error = None
     restored = False
     warning = None
+    uninstall_in_progress = False
     try:
         result = hook_common.restore_fresh()
         if not result.get("ok"):
-            restore_error = result.get("error", "unknown")
+            error_text = str(result.get("error", "unknown"))
+            if "uninstall is in progress" in error_text.lower():
+                uninstall_in_progress = True
+            else:
+                restore_error = error_text
         else:
             restored = bool(result.get("restored"))
             warning = result.get("warning")
@@ -51,9 +56,11 @@ def stop_daemon(context):
         restore_error = str(exc)
     finally:
         stop = systemctl("stop", SERVICE)
-        if stop.returncode != 0:
+        if stop.returncode != 0 and not uninstall_in_progress:
             stop_error = "systemctl stop %s failed: %s" % (SERVICE, stop.stderr.strip())
             raise RuntimeError(restore_error or stop_error)
+    if uninstall_in_progress:
+        return {"deferred": "uninstall", "uninstallInProgress": True}
     if restore_error:
         raise RuntimeError("restore_fresh failed: %s" % restore_error)
     return {"restored": restored, "warning": warning}

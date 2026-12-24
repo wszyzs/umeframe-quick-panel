@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -84,15 +86,163 @@ body{margin:0;background:#05070a;color:#93a0b4;font-family:sans-serif}
 </div>
 <script>
   /* the bundle is injected into the GamepadUI page, like the CDP injector does */
-  window.__FHT_QAM_API__ = "http://127.0.0.1:%d";
+  window.__FHT_QAM_API__ = window.location.origin;
+</script>
+<script>
+  /* React-like stock tablist:
+   * - owns aria-selected / className on its stock tabs and re-asserts its own state within
+   *   50 ms of any foreign mutation (30 ms timer + childList re-render tick);
+   * - spies setAttribute/className on the stock tabs so the test can assert zero adapter writes;
+   * - __reactTick() simulates a React re-render without any foreign writes. */
+  (function(){
+    var stockTabs = Array.prototype.slice.call(document.querySelectorAll('#qam-tablist [role="tab"]'));
+    var reactSelected = null;
+    stockTabs.forEach(function(t){ if (t.getAttribute('aria-selected') === 'true') reactSelected = t; });
+    var reactInternalWrite = false;
+    var reassertTimer = null;
+    window.__stockSetAttributeCalls = 0;
+    window.__stockClassNameSets = 0;
+    window.__stockTabWrites = 0;
+    window.__reactReasserts = 0;
+    window.__reactTicks = 0;
+    window.__reactAssertWrites = function(){
+      window.__stockSetAttributeCalls = 0; window.__stockClassNameSets = 0; window.__stockTabWrites = 0;
+      window.__reactReasserts = 0; window.__reactTicks = 0;
+    };
+    var classDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'className');
+    function writeReactSelection(){
+      reactInternalWrite = true;
+      try {
+        stockTabs.forEach(function(t){
+          var on = t === reactSelected;
+          var origSet = t.__origSetAttribute;
+          if (t.getAttribute('aria-selected') !== String(on)) origSet.call(t, 'aria-selected', String(on));
+          if (t.classList.contains('qam-tab-active') !== on) {
+            if (classDesc && classDesc.set) classDesc.set.call(t, 'qam-tab' + (on ? ' qam-tab-active' : ''));
+            else t.classList.toggle('qam-tab-active', on);
+          }
+        });
+      } finally { reactInternalWrite = false; }
+    }
+    function reactRenderTick(){
+      window.__reactTicks += 1;
+      var scroll = document.getElementById('qam-scroll');
+      if (!scroll) return;
+      var tick = document.createElement('span');
+      tick.setAttribute('data-react-tick', '1');
+      tick.style.display = 'none';
+      scroll.appendChild(tick);
+      setTimeout(function(){ if (tick.parentNode) tick.parentNode.removeChild(tick); }, 0);
+    }
+    function scheduleReactReassert(){
+      if (reassertTimer) return;
+      reassertTimer = setTimeout(function(){
+        reassertTimer = null;
+        window.__reactReasserts += 1;
+        writeReactSelection();
+        reactRenderTick();
+      }, 30);
+    }
+    window.__reactTick = function(){ writeReactSelection(); reactRenderTick(); return true; };
+    window.__reactSelectTab = function(label){
+      var hit = null;
+      stockTabs.forEach(function(t){ if (t.getAttribute('aria-label') === label) hit = t; });
+      if (!hit) return false;
+      reactSelected = hit;
+      writeReactSelection();
+      reactRenderTick();
+      return true;
+    };
+    stockTabs.forEach(function(tab){
+      var origSet = tab.setAttribute.bind(tab);
+      tab.__origSetAttribute = origSet;
+      tab.setAttribute = function(name, value){
+        if (!reactInternalWrite) {
+          window.__stockSetAttributeCalls += 1;
+          window.__stockTabWrites += 1;
+          if (name === 'aria-selected' || name === 'class' || name === 'className') scheduleReactReassert();
+        }
+        return origSet(name, value);
+      };
+      if (classDesc && classDesc.get && classDesc.set) {
+        Object.defineProperty(tab, 'className', {
+          configurable: true,
+          get: function(){ return classDesc.get.call(this); },
+          set: function(value){
+            if (!reactInternalWrite) {
+              window.__stockClassNameSets += 1;
+              window.__stockTabWrites += 1;
+              scheduleReactReassert();
+            }
+            classDesc.set.call(this, value);
+          }
+        });
+      }
+      tab.addEventListener('click', function(){ reactSelected = tab; writeReactSelection(); });
+      var mo = new MutationObserver(function(){
+        var inconsistent = stockTabs.some(function(t){
+          var on = t === reactSelected;
+          return (t.getAttribute('aria-selected') === 'true') !== on || t.classList.contains('qam-tab-active') !== on;
+        });
+        if (inconsistent) scheduleReactReassert();
+      });
+      mo.observe(tab, { attributes: true, attributeFilter: ['aria-selected', 'class'] });
+    });
+  })();
 </script>
 <script src="/fht_qam.js"></script>
-</body></html>""" % DAEMON_PORT
+</body></html>"""
 
 
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def _proxy_api(self, method):
+        path = urllib.parse.urlparse(self.path).path
+        if path not in ("/health", "/api/state", "/api/action", "/api/diagnostics"):
+            return False
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length > 0 else None
+        headers = {}
+        if method == "POST":
+            headers["Content-Type"] = self.headers.get("Content-Type", "application/json")
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (DAEMON_PORT, self.path),
+            data=body, headers=headers, method=method,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                status = resp.status
+                data = resp.read()
+                resp_headers = dict(resp.headers.items())
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            data = exc.read()
+            resp_headers = dict(exc.headers.items()) if exc.headers else {}
+        except Exception:
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        self.send_response(status)
+        for key in ("Content-Type", "Content-Disposition", "Cache-Control"):
+            if key in resp_headers:
+                self.send_header(key, resp_headers[key])
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def do_GET(self):
+        if self._proxy_api("GET"):
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        if self._proxy_api("POST"):
+            return
+        self.send_error(404)
 
 
 def serve_site():
@@ -168,13 +318,14 @@ def main():
     home, install = make_home()
     env = dict(os.environ)
     env.update({
-        "FHT_QAM_HOME": str(home), "FHT_QAM_NO_SYSTEMCTL": "1", "FHT_QAM_NO_INJECTOR": "1",
+        "FHT_QAM_HOME": str(home), "FHT_QAM_NO_SYSTEMCTL": "1",
+        "FHT_QAM_CDP_PORTS": str(CDP_PORT), "FHT_QAM_INJECT_INTERVAL": "0.5",
         "FHT_QAM_TEST_NO_UNINSTALL": "1", "FHT_QAM_UME_VERSION": "1.2.0",
         "FHT_QAM_DRIVER_PATH": str(install / "driver_dummy.so"), "FHT_QAM_PORT": str(DAEMON_PORT),
         "FHT_QAM_UNINSTALL_STAGE_DELAY": "0.35",
     })
     daemon = subprocess.Popen([sys.executable, str(ROOT / "device" / "fht_qamd.py"), "--home", str(home),
-                               "--port", str(DAEMON_PORT), "--no-injector"],
+                               "--port", str(DAEMON_PORT)],
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     site = serve_site()
     profile = ROOT / ".tmp" / ("chrome-" + uuid.uuid4().hex)
@@ -199,6 +350,7 @@ def main():
         assert cdp.ev("!!document.getElementById('fht-qam-root').shadowRoot"), "shadow root"
         SR = "document.getElementById('fht-qam-root').shadowRoot"
         wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 8, "first-run settings")
+        wait(lambda: cdp.ev("(function(){var s=" + SR + ";return s.getElementById('masterSwitch').disabled === true && s.getElementById('forceBothBtn').disabled === true;})()"), 5, "no-backup gate rendered")
         print("ok: first run opens settings")
         # no-backup gate: every UmeFrame-modifying control disabled, only gear/language/open/backup allowed
         import json as _json
@@ -218,32 +370,167 @@ def main():
         assert r["a"][0] >= 0 and r["a"][1] <= r["vh"], r
         assert r["m"][0] >= 0 and r["m"][1] <= r["vh"] + 1, r
 
+        # 2b) React-like stock tablist (GLM regression):
+        #   (A) zero setAttribute/className calls on stock tabs during activation and 5s of ticks
+        #   (B) no bounce across 10 mock re-render ticks, bounded sync rate
+        cdp.ev("window.__reactAssertWrites()")
+        cdp.ev("document.getElementById('fht-qam-tab').click()")  # activation path
+        time.sleep(0.2)
+        tabstat = json.loads(cdp.ev("""(function(){
+          var stock = [].slice.call(document.querySelectorAll('#qam-tablist [role=tab]')).filter(function(t){return t.id !== 'fht-qam-tab';});
+          var sel = stock.filter(function(t){return t.getAttribute('aria-selected') === 'true';})[0];
+          var ours = document.getElementById('fht-qam-tab');
+          return JSON.stringify({
+            setCalls: window.__stockSetAttributeCalls || 0, classSets: window.__stockClassNameSets || 0,
+            writes: window.__stockTabWrites || 0,
+            stockSelected: sel ? sel.getAttribute('aria-label') : null,
+            stockClassActive: sel ? sel.classList.contains('qam-tab-active') : null,
+            stockOpacity: sel ? getComputedStyle(sel).opacity : null,
+            ourSelected: ours.getAttribute('aria-selected'),
+            ourOpacity: getComputedStyle(ours).opacity,
+            lightStyle: !!document.getElementById('fht-qam-light-style'),
+            panelDisplay: document.getElementById('fht-qam-panel').style.display
+          });})()"""))
+        print("react-safe activation state:", tabstat)
+        assert tabstat["writes"] == 0 and tabstat["setCalls"] == 0 and tabstat["classSets"] == 0, tabstat
+        assert tabstat["stockSelected"] == "Battery" and tabstat["stockClassActive"] is True, tabstat
+        assert tabstat["stockOpacity"] == "0.68", tabstat
+        assert tabstat["ourSelected"] == "true" and tabstat["ourOpacity"] == "1" and tabstat["lightStyle"] is True, tabstat
+        assert tabstat["panelDisplay"] == "flex", tabstat
+
+        sync0 = cdp.ev("window.__fhtQam.debug().syncs")
+        t0 = time.time()
+        for tick in range(10):
+            cdp.ev("window.__reactTick()")
+            time.sleep(0.12)
+            assert cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", ("panel bounced on tick", tick)
+            assert cdp.ev("document.getElementById('fht-qam-tab').getAttribute('aria-selected')") == "true", ("our tab lost selection", tick)
+        while time.time() - t0 < 5.0:
+            time.sleep(0.1)
+            assert cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", "panel bounced during 5s soak"
+        elapsed = time.time() - t0
+        sync1 = cdp.ev("window.__fhtQam.debug().syncs")
+        rate = (sync1 - sync0) / elapsed
+        after = json.loads(cdp.ev("""(function(){return JSON.stringify({
+          setCalls: window.__stockSetAttributeCalls || 0, classSets: window.__stockClassNameSets || 0,
+          writes: window.__stockTabWrites || 0, reasserts: window.__reactReasserts || 0,
+          ticks: window.__reactTicks || 0, panel: document.getElementById('fht-qam-panel').style.display,
+          ourSelected: document.getElementById('fht-qam-tab').getAttribute('aria-selected')
+        });})()"""))
+        print("react-safe soak:", {"syncs": sync1 - sync0, "seconds": round(elapsed, 2), "sync_per_sec": round(rate, 2), **after})
+        assert after["writes"] == 0 and after["setCalls"] == 0 and after["classSets"] == 0, after
+        assert after["reasserts"] == 0, after
+        assert after["ticks"] >= 10 and after["panel"] == "flex" and after["ourSelected"] == "true", after
+        assert rate < 10.0, ("sync rate too high", rate)
+        # transient React selection change then revert before confirmation must not bounce
+        cdp.ev("window.__reactSelectTab('?')")
+        time.sleep(0.12)
+        assert cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", "bounced on transient native selection"
+        cdp.ev("window.__reactSelectTab('Battery')")
+        time.sleep(0.45)
+        assert cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", "bounced after transient native selection reverted"
+        print("ok: zero stock-tab writes, no bounce across 10 ticks + 5s soak, sync rate", round(rate, 2), "/s")
+
         # 3) apply backup through a real button click
         conf_path = home / ".config" / "frame-hand-tracking" / "handtracking.conf"
         orig_conf = conf_path.read_text(encoding="utf-8")
         cdp.ev(SR + ".getElementById('applyBtn').click()")
-        wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.backupExists)" % DAEMON_PORT), 8, "backup applied")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupExists)"), 8, "backup applied")
         print("ok: Modify and Back Up works")
         wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 8, "unlocked after backup")
         assert cdp.ev(SR + ".getElementById('forceBothBtn').disabled") is False
         assert cdp.ev(SR + ".getElementById('protectionSwitch').disabled") is False
         print("ok: controls unlock after backup")
 
+        # 3b) backup-missing dialog: checkbox is a real clickable control via mouse input,
+        #     main-page yellow bar is suppressed (hint lives in Settings only), 否 -> safe,
+        #     是 -> continue (writes enabled, restore disabled), apply-and-backup rebuilds
+        #     the baseline and re-enables restore.
+        def page_click(pt):
+            cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": pt[0], "y": pt[1], "button": "left", "clickCount": 1})
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": pt[0], "y": pt[1], "button": "left", "clickCount": 1})
+
+        def center_of(expr):
+            return json.loads(cdp.ev("(function(){var s=" + SR + ";var e=" + expr + ";var b=e.getBoundingClientRect();return JSON.stringify([b.left+b.width/2,b.top+b.height/2]);})()"))
+
+        backup_dir = home / ".local" / "share" / "umeframe-quick-panel-backup"
+        moved_backup = home / "backup-moved-away"
+        assert backup_dir.is_dir(), "backup dir should exist after apply"
+        shutil.move(str(backup_dir), str(moved_backup))
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupMissing === true && j.state.showBackupMissingDialog === true)"), 8, "backupMissing dialog state")
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingBackdrop').classList.contains('show')"), 5, "backup-missing modal shown")
+        assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "main-page yellow bar must be hidden when backup is missing"
+        assert cdp.ev(SR + ".getElementById('noBackupWarning').classList.contains('hidden')") is True, "main-page no-backup text hidden while dialog is up"
+        assert cdp.ev(SR + ".getElementById('backupMissingNeverBtn').tagName") == "BUTTON", "checkbox is a JS-driven button (Steam CEF cancels native input activation)"
+        never_pt = center_of("s.getElementById('backupMissingNeverBtn')")
+        page_click(never_pt)
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingNeverBtn').getAttribute('aria-checked')") == "true", 5, "real mouse click toggles checkbox")
+        time.sleep(1.3)  # stay ticked across the next state poll
+        assert cdp.ev(SR + ".getElementById('backupMissingNeverBtn').getAttribute('aria-checked')") == "true", "checkbox state lost after state poll"
+        page_click(never_pt)
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingNeverBtn').getAttribute('aria-checked')") == "false", 5, "checkbox untoggles")
+        page_click(never_pt)
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingNeverBtn').getAttribute('aria-checked')") == "true", 5, "checkbox toggles again")
+        print("ok: backup-missing checkbox is clickable and stays toggled across polls")
+        # 否 -> safe mode: read-only, gear pulse, hint only inside Settings, no main-page yellow bar
+        page_click(center_of("s.getElementById('backupMissingNo')"))
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupMissingChoice === 'safe')"), 8, "否 -> safe choice persisted")
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingBackdrop').classList.contains('show')") is False, 5, "dialog closed after 否")
+        wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is True, 5, "safe mode is read-only")
+        assert cdp.ev(SR + ".getElementById('gearBtn').classList.contains('needs-backup')") is True, "gear pulses in backup-missing safe mode"
+        assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "no main-page yellow bar in safe mode"
+        assert cdp.ev("(function(){var s=" + SR + ";var b=s.getElementById('backupMissingBar');return b.classList.contains('show') && !!b.closest('#settingsBackdrop');})()") is True, "backup-missing hint lives in Settings only"
+        assert cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupMissingNeverShow)") is True, "ticked checkbox persisted as suppress flag"
+        print("ok: 否 -> safe mode (read-only, gear pulse, Settings-only hint, no main-page yellow bar)")
+        # 是 -> continue mode (via API; the real UI path is the 是 button)
+        cdp.ev("fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'backup_missing_choice',choice:'continue',suppress:false})}).then(r=>r.json())")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupMissingChoice === 'continue' && j.state.safeMode === false)"), 8, "是 -> continue choice")
+        wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 8, "continue mode writes enabled")
+        assert cdp.ev(SR + ".getElementById('restoreBtn').disabled") is True, "restore disabled without backup"
+        assert cdp.ev(SR + ".getElementById('applyBtn').style.display") != "none", "apply button available to rebuild backup"
+        assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "no main-page yellow bar in continue mode"
+        print("ok: 是 -> continue mode (writes enabled, restore disabled, apply available)")
+        # rebuild the baseline from the current files -> restore re-enabled, all hints gone
+        cdp.ev(SR + ".getElementById('applyBtn').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupExists === true && j.state.backupMissing === false)"), 10, "backup rebuilt from current files")
+        wait(lambda: cdp.ev(SR + ".getElementById('restoreBtn').disabled") is False, 8, "restore re-enabled after rebuild")
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingBar').classList.contains('show')") is False, 5, "settings hint cleared after rebuild")
+        assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "no main-page yellow bar after rebuild"
+        assert cdp.ev(SR + ".getElementById('applyBtn').style.display") == "none", "apply hidden after rebuild"
+        st = json.loads(cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>JSON.stringify(j.state))"))
+        assert st["backupMissingChoice"] is None, ("previous choice cleared after rebuild", st.get("backupMissingChoice"))
+        print("ok: apply-and-backup rebuilds baseline; restore re-enabled; backupMissing cleared; hints gone")
+
         # 4) close settings, toggle master off
         cdp.ev(SR + ".getElementById('doneBtn').click()")
         # open Settings via the gear, switch to a native tab and back: the Settings dialog must not stay/reopen
         cdp.ev(SR + ".getElementById('gearBtn').click()")
         wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 5, "settings opened by gear")
+        t_native = time.time()
         cdp.ev("document.querySelector('#qam-tablist [aria-label=\"Settings\"]').click()")
         wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "none", 5, "native tab hides panel")
+        yield_ms = (time.time() - t_native) * 1000
+        assert yield_ms <= 350.0, ("native tab yield too slow", yield_ms)
+        print("ok: native tab click yields in %.0f ms" % yield_ms)
         cdp.ev("document.getElementById('fht-qam-tab').click()")
         wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", 5, "panel reopened")
         assert cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')") is False, "settings dialog reopened unexpectedly"
         print("ok: reopening panel does not reopen Settings")
+        # 4b) a stable non-click native selection hides ours only after ~2 consecutive syncs
+        cdp.ev("window.__reactSelectTab('?')")
+        time.sleep(0.09)
+        assert cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", "bounced on first native-selection sync"
+        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "none", 3, "debounced native switch hides panel")
+        assert cdp.ev("document.getElementById('fht-qam-tab').getAttribute('aria-selected')") == "false"
+        assert cdp.ev("getComputedStyle(document.querySelector('#qam-tablist [aria-label=\"?\"]')).opacity") == "1"
+        cdp.ev("document.getElementById('fht-qam-tab').click()")
+        wait(lambda: cdp.ev("document.getElementById('fht-qam-panel').style.display") == "flex", 5, "panel reopened after native switch")
+        assert cdp.ev("window.__stockTabWrites") == 0, "stock tab attribute writes occurred"
+        print("ok: stable native tab switch is debounced (two syncs) without attribute writes")
         wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is False, 5, "master enabled")
         cdp.ev(SR + ".getElementById('masterSwitch').click()")
         time.sleep(1.0)
-        m_off = cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.master)" % DAEMON_PORT)
+        m_off = cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.master)")
         if m_off is not False:
             print("DEBUG master click did not apply; toast=", cdp.ev(SR + ".getElementById('toast').textContent"),
                   "disabled=", cdp.ev(SR + ".getElementById('masterSwitch').disabled"),
@@ -253,7 +540,7 @@ def main():
 
         # 5) force both: three presses
         cdp.ev("(function(){" + SR + ".getElementById('masterSwitch').click()})()")
-        wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.master)" % DAEMON_PORT) is True, 8, "master on")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.master)") is True, 8, "master on")
         # 90Hz: mode controls disabled; settings gear still works; back to 60 restores automatically
         fh = home / ".config" / "frame-hand-tracking" / "fast_hands"
         write(fh, "90")
@@ -272,7 +559,7 @@ def main():
         for i in range(3):
             cdp.ev(SR + ".getElementById('forceBothBtn').click()")
             time.sleep(0.25)
-        wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.force && j.state.force.mode)" % DAEMON_PORT) == "both", 8, "force active")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.force && j.state.force.mode)") == "both", 8, "force active")
         print("ok: Force Both 3-press starts shield")
 
         # 6) live countdown renders
@@ -286,7 +573,7 @@ def main():
         time.sleep(0.6)
         # first press of the other side must arm, not enable
         armed = cdp.ev(SR + ".getElementById('permOnRight').classList.contains('armed')")
-        right_on = cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.permanentEnableRight)" % DAEMON_PORT)
+        right_on = cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.permanentEnableRight)")
         assert armed is True and right_on is False, (armed, right_on)
         cdp.ev(SR + ".getElementById('permOnRight').click()")
         wait(lambda: cdp.ev(SR + ".getElementById('permOnRight').classList.contains('on')"), 8, "perm right UI on (confirmed)")
@@ -305,23 +592,47 @@ def main():
         wait(lambda: cdp.ev(SR + ".querySelector('.title').textContent") == "攝影機手部追蹤", 8, "zh-Hant title")
         print("ok: zh-Hant UI language")
         cdp.ev(SR + ".getElementById('languageSyncBtn').click()")
-        wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.umeLang)" % DAEMON_PORT) == "zh-Hant", 8, "lang sync")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeLang)") == "zh-Hant", 8, "lang sync")
         # zh-Hant assets missing in this dummy install -> sync must fail cleanly; accept either error or success
-        print("note: umeLang after sync attempt:", cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.umeLang)" % DAEMON_PORT))
+        print("note: umeLang after sync attempt:", cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeLang)"))
 
         # 9) restore: second-level confirmation, files restored byte-for-byte, marker cleared
         cdp.ev(SR + ".getElementById('restoreBtn').click()")
         wait(lambda: cdp.ev(SR + ".getElementById('restoreBackdrop').classList.contains('show')"), 5, "restore confirm modal")
         cdp.ev(SR + ".getElementById('restoreConfirm').click()")
         time.sleep(0.8)
-        wait(lambda: cdp.ev("fetch('http://127.0.0.1:%d/api/state').then(r=>r.json()).then(j=>j.state.modifiedApplied === false && j.state.markerPresent === false)" % DAEMON_PORT), 8, "restore done")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.modifiedApplied === false && j.state.markerPresent === false)"), 8, "restore done")
         assert conf_path.read_text(encoding="utf-8") == orig_conf, "conf not restored byte-for-byte"
         wait(lambda: cdp.ev(SR + ".getElementById('applyBtn').style.display") == "", 5, "apply button reappears")
         wait(lambda: cdp.ev(SR + ".getElementById('masterSwitch').disabled") is True, 5, "panel locked after restore")
         print("ok: restore restores files byte-for-byte and re-locks the panel")
 
+        # 9b) UmeFrame not detected: red banner, controls locked, uninstall stays available
+        share = home / ".local" / "share" / "frame-hand-tracking"
+        stash = home / "ume-binaries-stash"
+        stash.mkdir()
+        shutil.move(str(share / "bin" / "fht-trackerd"), str(stash / "fht-trackerd"))
+        shutil.move(str(share / "bin" / "fht_settings"), str(stash / "fht_settings"))
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeInstalled === false)"), 10, "umeInstalled false after binaries removed")
+        wait(lambda: cdp.ev(SR + ".getElementById('noUmeWarning').style.display") != "none", 6, "red banner shown")
+        assert cdp.ev(SR + ".querySelector('.title').textContent") == "攝影機手部追蹤", "still zh-Hant at this point"
+        banner_text = cdp.ev(SR + ".getElementById('noUmeWarning').textContent")
+        assert banner_text == "無法偵測到 UmeFrame，所有功能暫時無法使用。", banner_text
+        assert cdp.ev(SR + ".getElementById('masterSwitch').disabled") is True, "controls locked without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('applyBtn').disabled") is True, "apply locked without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('backupMissingBackdrop').classList.contains('show')") is False, "no backup-missing dialog when UmeFrame is missing"
+        assert cdp.ev(SR + ".getElementById('uninstallBtn').disabled") is False, "uninstall stays available without UmeFrame"
+        print("ok: UmeFrame not detected -> red banner, controls locked, uninstall available")
+        shutil.move(str(stash / "fht-trackerd"), str(share / "bin" / "fht-trackerd"))
+        shutil.move(str(stash / "fht_settings"), str(share / "bin" / "fht_settings"))
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeInstalled === true)"), 10, "umeInstalled true again")
+        wait(lambda: cdp.ev(SR + ".getElementById('noUmeWarning').style.display") == "none", 6, "red banner hidden after UmeFrame returns")
+        print("ok: UmeFrame binaries restored -> red banner clears automatically")
+
         # 10) uninstall progress: staged bar/step polling, then completion toast
         wait(lambda: cdp.ev(SR + ".getElementById('uninstallBtn').disabled") is False, 5, "uninstall enabled")
+        cdp.ev("window.__fhtNoReloadProbe = 'alive'")
+        assert cdp.ev("!!(document.getElementById('fht-qam-tab') && document.getElementById('fht-qam-panel') && document.getElementById('fht-qam-root'))"), "uninstall test setup"
         cdp.ev(SR + ".getElementById('uninstallBtn').click()")
         wait(lambda: cdp.ev(SR + ".getElementById('uninstallBackdrop').classList.contains('show')"), 5, "uninstall modal")
         cdp.ev(SR + ".getElementById('uninstallConfirm').click()")
@@ -353,7 +664,26 @@ def main():
         assert cdp.ev(SR + ".getElementById('gearBtn').disabled") is False, "panel still usable"
         print("ok: uninstall progress stages, completion toast, and dismiss flow", seen_pcts)
 
-        cdp.ev("window.__fhtQam.close()")
+        # 11) injector teardown removes the tab, panel and root without a page reload
+        wait(lambda: cdp.ev("['fht-qam-tab','fht-qam-panel','fht-qam-root'].every(function(id){return !document.getElementById(id);})"), 6, "CDP teardown removes injected UI")
+        assert cdp.ev("window.__fhtNoReloadProbe") == "alive", "page reloaded during uninstall"
+        assert cdp.ev("!window.__fhtQam"), "adapter handle remained after teardown"
+        assert cdp.ev("!document.getElementById('fht-qam-light-style') && !document.querySelector('#qam-tablist .fht-qam-owning')"), "light-DOM tab overrides not cleaned up"
+        print("ok: uninstall teardown removes tab/panel/root without reload")
+
+        # 12) offline self-removal: re-inject, kill the daemon, heartbeat must tear down
+        cdp.ev((ROOT / "device" / "fht_qam.js").read_text(encoding="utf-8"))
+        wait(lambda: cdp.ev("!!(window.__fhtQam && document.getElementById('fht-qam-tab') && document.getElementById('fht-qam-panel') && document.getElementById('fht-qam-root'))"), 8, "re-injected adapter")
+        daemon.terminate()
+        try:
+            daemon.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            daemon.kill()
+            daemon.wait(timeout=3)
+        wait(lambda: cdp.ev("['fht-qam-tab','fht-qam-panel','fht-qam-root'].every(function(id){return !document.getElementById(id);}) && !window.__fhtQam"), 12, "offline heartbeat teardown")
+        assert cdp.ev("window.__fhtNoReloadProbe") == "alive", "page reloaded during offline teardown"
+        print("ok: offline daemon failure triggers adapter heartbeat self-removal")
+
         print("ALL BROWSER CHECKS PASSED")
         return 0
     finally:

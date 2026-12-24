@@ -152,7 +152,7 @@
           <div class="title">UmeFrame Quick Panel</div>
           <div class="subtitle" data-zh="手追控制 · 本地演示" data-en="Hand tracking controls · local demo">手追控制 · 本地演示</div>
         </div>
-        <span class="badge">v0.6.0</span>
+        <span class="badge">v0.6.7</span>
       </div>
 
       <div class="panel-body" id="panelMain">
@@ -210,12 +210,16 @@
   var toastTimer = null;
   var running = false;
   var stageIndex = 0;
+  /* Same pacing as the daemon defaults: 0.55 s per stage, then the "done"
+   * state is held ~1.1 s before the injected panel is torn down. */
+  var STAGE_DELAY_MS = 550;
+  var DONE_HOLD_MS = 1100;
   var stages = [
-    { key: 'stopping', zh: '停止注入', en: 'Stopping injector', pct: 10, delay: 650 },
-    { key: 'restoring', zh: '还原文件', en: 'Restoring files', pct: 40, delay: 900 },
-    { key: 'cleaning', zh: '清理配置', en: 'Cleaning config', pct: 60, delay: 700 },
-    { key: 'removing', zh: '移除服务', en: 'Removing service', pct: 80, delay: 750 },
-    { key: 'done', zh: '完成', en: 'Complete', pct: 100, delay: 550 }
+    { key: 'stopping', zh: '停止注入', en: 'Stopping injector', pct: 10, delay: STAGE_DELAY_MS },
+    { key: 'restoring', zh: '还原文件', en: 'Restoring files', pct: 40, delay: STAGE_DELAY_MS },
+    { key: 'cleaning', zh: '清理配置', en: 'Cleaning config', pct: 60, delay: STAGE_DELAY_MS },
+    { key: 'removing', zh: '移除服务', en: 'Removing service', pct: 80, delay: STAGE_DELAY_MS },
+    { key: 'done', zh: '完成', en: 'Complete', pct: 100, delay: DONE_HOLD_MS }
   ];
   var stepDetail = {
     stopping: { zh: '正在停止注入并移除标签页…', en: 'Stopping injector and removing tab…' },

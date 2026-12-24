@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO = "umeframe-quick-panel"
 DEFAULT_OWNER = "wszyzs"
 SKIP_DIRS = {".tmp", "dist", "__pycache__", ".git", ".deploy-lib", ".pytest_cache", "secrets", "harness"}
-SKIP_FILES = {"HANDOFF.md", "Thumbs.db", ".DS_Store", "secrets", "secret", "harness"}
+SKIP_FILES = {"HANDOFF.md", "TODO.md", "Thumbs.db", ".DS_Store", "secrets", "secret", "harness"}
 SKIP_NAME_RE = re.compile(r"(^|[._-])(secrets?|credentials?|tokens?|harness)([._-]|$)", re.I)
 ALLOWED_NEW_PREFIXES = ("device/patch/", "tests/", "framely/", "docs/")
 ALLOWED_NEW_FILES = {"manifest.json", "icon.png"}
@@ -81,7 +81,8 @@ def collect_files():
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = [
             d for d in dirnames
-            if d not in SKIP_DIRS and not d.startswith(".") and not SKIP_NAME_RE.search(d)
+            if d not in SKIP_DIRS and (not d.startswith(".") or d == ".github")
+            and not SKIP_NAME_RE.search(d)
             and not (Path(dirpath) / d).is_symlink()
         ]
         for fn in filenames:
@@ -91,6 +92,9 @@ def collect_files():
             if p.is_symlink():
                 continue
             rel = str(p.relative_to(ROOT)).replace("\\", "/")
+            # Only GitHub Actions workflows are published from the dot-directory.
+            if rel.startswith(".github/") and not (rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml"))):
+                continue
             files.append((rel, p))
     files.sort(key=lambda item: item[0])
     return files
@@ -113,7 +117,11 @@ def allowed_new_path(rel):
         return True
     if rel.startswith("RELEASE_NOTES_v") and rel.endswith(".md"):
         return True
-    if rel == "tools/uninstall_demo.html":
+    if rel in ("tools/uninstall_demo.html", "tools/version_mismatch_demo.html",
+               "tools/diagnostics_small_demo.html", "tools/framely_window_demo.html",
+               "tools/backup_missing_demo.html", "tools/patch_download_demo.html"):
+        return True
+    if rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml")):
         return True
     return rel == "device/patch" or rel.startswith(ALLOWED_NEW_PREFIXES)
 

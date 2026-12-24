@@ -75,22 +75,45 @@ TEMPLATE = r"""<!doctype html>
     protectionDisabled: false, force: null, perHand: true,
     master: true, service: 'running', backend: 'CDSP HMX', model: 'Meta Quest 3',
     backupSnapshot: null, residual: false, damaged: false, restartNotice: false, popupBothOff: false,
-    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.6.0', updateChannel: 'stable', updateInfo: null
+    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.6.7', updateChannel: 'stable', updateInfo: null,
+    patchMismatch: false, patchExpected: '0.6.7', patchActual: '0.6.7', patchStatus: 'ok',
+    patchSafeMode: false, patchMismatchHandled: false, safeMode: false, showPatchMismatchDialog: false,
+    updateLocked: false, updateReplayPending: false, updatePhase: 'idle',
+    backupMissing: false, backupMissingChoice: null, safeModeReason: null, showBackupMissingDialog: false,
+    umePath: '/home/steamos/.local/share/frame-hand-tracking'
   };
   function snapshot() {
     S.backupSnapshot = { umeLang: S.umeLang, permanentOffLeft: S.permanentOffLeft, permanentOffRight: S.permanentOffRight,
       permanentEnableLeft: S.permanentEnableLeft, permanentEnableRight: S.permanentEnableRight, umeframeHz: 60 };
   }
+  var q0 = location.search;
+  if (q0.indexOf('mismatch') !== -1 || q0.indexOf('safe') !== -1) {
+    S.modifiedApplied = true; S.backupExists = true; S.hasOpened = true; snapshot();
+    S.patchMismatch = true; S.patchActual = '0.6.0'; S.patchStatus = 'mismatch';
+    if (q0.indexOf('safe') !== -1) { S.patchSafeMode = true; S.patchMismatchHandled = true; }
+  }
+  if (q0.indexOf('updateLock') !== -1) { S.updateLocked = true; S.updateReplayPending = true; S.updatePhase = 'replaying'; }
+  if (q0.indexOf('backupMissing') !== -1) {
+    S.modifiedApplied = true; S.backupExists = false; S.hasOpened = true; snapshot();
+    if (q0.indexOf('bmNo') !== -1) S.backupMissingChoice = 'safe';
+    else if (q0.indexOf('bmYes') !== -1) S.backupMissingChoice = 'continue';
+  }
   function state() {
     var now = Date.now();
     if (S.force && S.force.endsAt <= now) S.force = null;
+    S.showPatchMismatchDialog = !!(S.patchMismatch && !S.patchMismatchHandled && !S.patchSafeMode);
+    S.backupMissing = !!((S.modifiedApplied) && !S.backupExists);
+    var bmc = (S.backupMissingChoice === 'safe' || S.backupMissingChoice === 'continue') ? S.backupMissingChoice : null;
+    S.safeModeReason = (S.patchMismatch && S.patchSafeMode) ? 'patchMismatch' : ((S.backupMissing && bmc !== 'continue') ? 'backupMissing' : null);
+    S.safeMode = S.safeModeReason !== null;
+    S.showBackupMissingDialog = !!(S.backupMissing && bmc === null && S.safeModeReason === 'backupMissing' && !S.showPatchMismatchDialog);
     var o = JSON.parse(JSON.stringify(S));
     o.now = now;
     o.markerPresent = S.modifiedApplied;
-    if (location.search.indexOf('noume') !== -1) { o.umeInstalled = false; o.master = false; }
+    if (location.search.indexOf('noume') !== -1) { o.umeInstalled = false; o.master = false; o.showBackupMissingDialog = false; }
     return o;
   }
-  function can() { return S.modifiedApplied && S.backupExists; }
+  function can() { return S.modifiedApplied && (S.backupExists || S.backupMissingChoice === 'continue'); }
   function apply(p) {
     switch (p.action) {
       case 'backup_apply': { var had = S.backupExists; snapshot(); S.backupExists = true; S.modifiedApplied = true; return { hadBackup: had }; }
@@ -140,16 +163,32 @@ TEMPLATE = r"""<!doctype html>
         S.umeLang = sn.umeLang; S.permanentOffLeft = sn.permanentOffLeft; S.permanentOffRight = sn.permanentOffRight;
         S.permanentEnableLeft = sn.permanentEnableLeft; S.permanentEnableRight = sn.permanentEnableRight;
         S.modifiedApplied = false; S.force = null; S.popupBothOff = false; S.restartNotice = false;
+        S.patchSafeMode = false;
+        if (S.patchMismatch) S.patchMismatchHandled = true;
         return {};
       }
+      case 'patch_mismatch_defer': {
+        if (!S.patchMismatch) return { ok: false, error: 'no patch version mismatch' };
+        S.patchSafeMode = true; S.patchMismatchHandled = true;
+        return { safeMode: true, patchSafeMode: true, patchMismatchHandled: true };
+      }
+      case 'backup_missing_choice': {
+        if (p.choice !== 'safe' && p.choice !== 'continue') return { ok: false, error: 'invalid backup missing choice' };
+        if (!(S.modifiedApplied && !S.backupExists)) return { ok: false, error: 'no missing backup to decide' };
+        S.backupMissingChoice = p.choice;
+        return { backupMissingChoice: p.choice };
+      }
       case 'restore_residual': { if (!S.backupExists) return { ok: false }; S.modifiedApplied = false; return {}; }
+      case 'export_diagnostics': {
+        return { path: '/home/steamos/Downloads/fht-qam-diagnostics-2026-12-24-133000.tar.gz', bytes: 184320, warning: '' };
+      }
       case 'uninstall': { S.modifiedApplied = false; S.backupExists = false; return {}; }
       case 'ack_popups': { S.restartNotice = false; S.popupBothOff = false; return {}; }
       case 'opened': { S.hasOpened = true; return {}; }
       case 'set_ignore_version_warning': { S.ignoreVersionWarning = !!p.value; return {}; }
       case 'open_umeframe': { return {}; }
       case 'set_update_channel': { S.updateChannel = p.channel === 'beta' ? 'beta' : 'stable'; S.updateInfo = null; return {}; }
-      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.6.0', available: false }; return { updateInfo: S.updateInfo }; }
+      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.6.7', available: false }; return { updateInfo: S.updateInfo }; }
       case 'update_install': { return { ok: false, error: 'preview only' }; }
       case 'ack_version_boot': { return {}; }
       default: return { ok: false, error: 'unknown action' };
@@ -159,6 +198,9 @@ TEMPLATE = r"""<!doctype html>
   var origFetch = window.fetch ? window.fetch.bind(window) : null;
   window.fetch = function (url, opts) {
     url = String(url);
+    if (url.indexOf('/health') !== -1) {
+      return respond({ ok: true, version: '0.6.7' });
+    }
     if (url.indexOf('/api/state') !== -1 && (!opts || opts.method !== 'POST')) {
       var st = state(); return respond({ ok: true, state: st, now: st.now });
     }

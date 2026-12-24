@@ -1,0 +1,858 @@
+diff --git a/drivers/steamvr/driver_fht.cpp b/drivers/steamvr/driver_fht.cpp
+--- a/drivers/steamvr/driver_fht.cpp
++++ b/drivers/steamvr/driver_fht.cpp
+@@ -34,7 +34,24 @@
+ #include "dashboard_settings.h"
+ #endif
+ 
++#ifndef _WIN32
++// UmeFrame Quick Panel: notify the daemon when a PC streaming session starts/stops
++// (writes ~/.config/fht-qam/stream.state and signals stream-events.fifo).
++static void qp_stream_event(bool on) {
++    const char* home = std::getenv("HOME");
++    if (!home || !*home) return;
++    std::string dir = std::string(home) + "/.config/fht-qam";
++    std::string st = dir + "/stream.state";
++    int fd = ::open(st.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    if (fd >= 0) { const char* b = on ? "1\n" : "0\n"; (void)!::write(fd, b, 2); ::close(fd); }
++    std::string ff = dir + "/stream-events.fifo";
++    int f = ::open(ff.c_str(), O_WRONLY | O_NONBLOCK);
++    if (f >= 0) { const char* b = on ? "1\n" : "0\n"; (void)!::write(f, b, 2); ::close(f); }
++}
++#endif
++
+ #include "common/config.h"
++#include "common/qp_config_watch.h"
+ #include "common/pacing.h"
+ #include "common/udp.h"
+ #include "fht/debug_view.h"
+@@ -1011,7 +1028,9 @@
+         if (last_run_ != std::chrono::steady_clock::time_point{})
+             pace_run_.add(std::chrono::duration<double, std::milli>(now - last_run_).count());
+         last_run_ = now;
+-        if (now - last_settings_check_ > std::chrono::seconds(1)) {
++        if (!settings_watch_.initialized()) settings_watch_.init(settings_path().string());
++        const bool settings_event = settings_watch_.changed();
++        if (settings_event || now - last_settings_check_ > std::chrono::seconds(1)) {
+             last_settings_check_ = now;
+             if (cfg_.reload_if_changed()) {
+                 handview_fails_ = 0;  // a driver.txt change tries fht_handview again
+@@ -1223,7 +1242,8 @@
+         }
+         bool yield[2] = {false, false};
+         if (fresh) last_fresh_ = now;
+-        if (controllers_with_hands_) {
++        // UmeFrame Quick Panel: per-hand controllers_with_hands (left/right override the global switch)
++        if (controllers_with_hands_ || cwh_side_[0] || cwh_side_[1]) {
+             controllers_in_hands(now, fresh ? &pkt : nullptr, hmd, yield);
+             // Hands from another machine (the PC, fed by the Frame): the controllers here are Steam Link's copies,
+             // which stop updating once the Frame's hand takes its role back, so they look "held" right where the
+@@ -1238,7 +1258,13 @@
+                 bool relayed = fresh && (pkt.hands[s].flags & wire::kControllerHeld) != 0;
+                 yield[s] = yield[s] || relayed;
+             }
+-        }
++            // UmeFrame Quick Panel: a side with controllers_with_hands_<side> = false keeps its hand
++            for (int s = 0; s < 2; ++s)
++                if (!cwh_side_[s]) { yield[s] = false; own_held_[s] = false; }
++        }
++        // UmeFrame Quick Panel: hand_off_<side> = 1: the hand never takes that side (controller owns it)
++        for (int s = 0; s < 2; ++s)
++            if (hand_off_[s]) yield[s] = true;
+         // Frame, streaming to a PC: Steam Link builds each PC controller once, from whatever holds that hand's role
+         // on the Frame when it looks, and refuses our hands; the side is then dead on the PC for the session (a
+         // tester's controllers, 2026-11-30 and 12-01). streaming_hands = frame (default since 2026-12-02): the
+@@ -1253,13 +1279,19 @@
+         bool streaming = on_frame_ && fresh && (pkt.flags & wire::kPcStreaming) != 0;
+         if (on_frame_ && fresh) {
+             if (streaming && !stream_on_) stream_since_ = now;
++            bool qp_prev_stream = stream_on_;
+             stream_on_ = streaming;
++#ifndef _WIN32
++            if (streaming != qp_prev_stream) qp_stream_event(streaming);
++#endif
+         }
+         bool start_grace = stream_on_ && now - stream_since_ < std::chrono::milliseconds(stream_start_ms_);
+         bool kept_out[2] = {false, false};
++        bool stream_keep_out[2] = {false, false};
+         for (int s = 0; s < 2; ++s) {
+             bool pc_has = streaming && (pkt.hands[s].flags & wire::kPcHasController) != 0;
+             bool keep_out = streaming && !pc_has && (streaming_controllers_first_ || start_grace);
++            stream_keep_out[s] = keep_out;
+             if (keep_out && !yield[s]) kept_out[s] = true;
+             if (keep_out) yield[s] = true;
+             int state = !streaming ? 0 : pc_has ? 1 : keep_out ? (streaming_controllers_first_ ? 2 : 4) : 3;
+@@ -1297,9 +1329,24 @@
+             // out of it for handover_settle_ms: the Frame's report flickered (20 role changes in 5 s in a
+             // tester's log), and every role change makes SteamVR reload every app's input bindings.
+             if (raw) last_yield_[s] = now;
+-            yield[s] = raw || now - last_yield_[s] < std::chrono::milliseconds(handover_settle_ms_);
++            // Quick Panel: adaptive debounce after repeated switches on this side within the window.
++            int settle_ms = handover_settle_ms_;
++            if (!raw && !no_data && role_change_cnt_[s] >= role_flap_count_ &&
++                now - role_window_[s] < std::chrono::seconds(role_flap_window_s_))
++                settle_ms = std::max(settle_ms, role_flap_settle_ms_);
++            yield[s] = raw || now - last_yield_[s] < std::chrono::milliseconds(settle_ms);
++            // UmeFrame Quick Panel: controllers_with_hands_<side> = false (Force / Permanently Enable): keep the
++            // hand's role even while the hand is lost, so the controller never grabs the side and flashes its ray.
++            // hand_off_<side> = 1 still wins (that side is permanently the controller's); no hand data and a
++            // stream keep-out win over Force.
++            if (!cwh_side_[s] && !hand_off_[s] && !no_data && !stream_keep_out[s]) yield[s] = false;
+             if (yield[s] != yielding_[s]) {
+                 yielding_[s] = yield[s];
++                if (now - role_window_[s] > std::chrono::seconds(role_flap_window_s_)) {
++                    role_window_[s] = now;
++                    role_change_cnt_[s] = 0;
++                }
++                ++role_change_cnt_[s];
+                 const char* side = s ? "right" : "left";
+                 if (!yield[s])
+                     log("%s controller put down (%s): hand tracking takes the %s side back", side,
+@@ -1460,12 +1507,21 @@
+         no_data_release_ms_ = std::max(500, cfg_.get_int("no_data_release_ms", 3000));
+         streaming_controllers_first_ = cfg_.get_string("streaming_hands", "frame") == "controllers";
+         handover_settle_ms_ = std::max(0, cfg_.get_int("handover_settle_ms", 500));
++        role_flap_window_s_ = std::max(1, cfg_.get_int("role_flap_window_s", 20));
++        role_flap_count_ = std::max(1, cfg_.get_int("role_flap_count", 2));
++        role_flap_settle_ms_ = std::max(0, cfg_.get_int("role_flap_settle_ms", 4000));
+         stream_start_ms_ = std::max(0, cfg_.get_int("stream_start_ms", 5000));
+         head_at_capture_ = cfg_.get_bool("head_pose_at_capture", true);
+         pc_detect_controllers_ = cfg_.get_bool("pc_detect_controllers", false);
+         head_port_ = static_cast<uint16_t>(cfg_.get_int("head_pose_port", wire::kDefaultHeadPort));
+         assumed_capture_to_send_s_ = cfg_.get_int("assumed_frame_latency_ms", 40) * 1e-3;
+         controllers_with_hands_ = cfg_.get_bool("controllers_with_hands", true);
++        // UmeFrame Quick Panel: per-hand keys (live, like controllers_with_hands)
++        for (int s = 0; s < 2; ++s) {
++            const char* side = s ? "right" : "left";
++            cwh_side_[s] = cfg_.get_bool(std::string("controllers_with_hands_") + side, controllers_with_hands_);
++            hand_off_[s] = cfg_.get_bool(std::string("hand_off_") + side, false);
++        }
+         prediction_strength_ = std::clamp(cfg_.get_int("prediction_strength_pct", 50), 0, 100);
+         HeldSettings hs;
+         hs.hold_radius_m = static_cast<float>(cfg_.get_double("controller_hold_radius_m", 0.15));
+@@ -1839,10 +1895,17 @@
+ #endif
+     }
+     bool controllers_with_hands_ = true, yielding_[2] = {false, false}, own_held_[2] = {false, false};
++    bool cwh_side_[2] = {true, true}, hand_off_[2] = {false, false};  // UmeFrame Quick Panel per-hand keys
+     bool no_data_ = false, streaming_controllers_first_ = true;
+     bool dashboard_event_open_ = false, st_known_ = false, st_dash_ = false;
+     int stream_state_[2] = {0, 0};
+     int no_data_release_ms_ = 3000, handover_settle_ms_ = 500, stream_start_ms_ = 5000;
++    // Quick Panel: adaptive role-change debounce (each role change reloads SteamVR input bindings; ~180 per
++    // device breaks input). After role_flap_count_ changes on a side within role_flap_window_s_, the hand
++    // waits role_flap_settle_ms_ after the controller is put down before taking that side back.
++    int role_flap_window_s_ = 20, role_flap_count_ = 2, role_flap_settle_ms_ = 4000;
++    int role_change_cnt_[2] = {0, 0};
++    std::chrono::steady_clock::time_point role_window_[2]{};
+     bool stream_on_ = false;
+     std::chrono::steady_clock::time_point stream_since_{};
+     std::chrono::steady_clock::time_point last_fresh_{}, last_yield_[2]{};
+@@ -1857,6 +1920,7 @@
+     DeviceShim shims_[2]{};
+ #endif
+     std::chrono::steady_clock::time_point last_settings_check_{};
++    QpConfigWatch settings_watch_;
+     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+ };
+ 
+diff --git a/src/daemon/trackerd.cpp b/src/daemon/trackerd.cpp
+--- a/src/daemon/trackerd.cpp
++++ b/src/daemon/trackerd.cpp
+@@ -32,11 +32,132 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <atomic>
++#include <cerrno>
++#ifndef _WIN32
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
++
+ #include "backends/backend.h"
+ #include "common/active_model.h"
+ #include "common/config.h"
++#include "common/qp_config_watch.h"
+ #include "common/frame_calibration.h"
+ #include "common/pacing.h"
++#include "common/qp_boost.h"
++
++#ifndef _WIN32
++// Nonblocking, bounded reader for the Quick Panel find-event FIFO. Called from
++// the main poll loop; partial lines are retained between polls.
++class QpFindFifo {
++public:
++    QpFindFifo() = default;
++    ~QpFindFifo() { closeFd(); }
++    QpFindFifo(const QpFindFifo&) = delete;
++    QpFindFifo& operator=(const QpFindFifo&) = delete;
++
++    template <class Apply>
++    int drain(std::int64_t now_ms, Apply&& apply) {
++        if (!ensureOpen()) return 0;
++        char buf[1024];
++        int applied = 0;
++        for (int reads = 0; reads < 4; ++reads) {
++            ssize_t n = ::read(fd_, buf, sizeof(buf));
++            if (n > 0) {
++                acc_.append(buf, static_cast<std::size_t>(n));
++                size_t nl = 0;
++                while ((nl = acc_.find('\n')) != std::string::npos) {
++                    const std::string line = acc_.substr(0, nl);
++                    acc_.erase(0, nl + 1);
++                    unsigned m = 0;
++                    long long ms = 0;
++                    if (std::sscanf(line.c_str(), "%u %lld", &m, &ms) == 2 && m <= 3u) {
++                        if (m == 0u) {
++                            apply(now_ms, static_cast<std::uint8_t>(0));
++                            ++applied;
++                        } else if (ms > 0) {
++                            apply(now_ms, static_cast<std::uint8_t>(m));
++                            ++applied;
++                        }
++                    }
++                }
++                if (acc_.size() > kMaxAcc) acc_.clear();  // malformed/no-newline flood
++            } else if (n == 0) {
++                break;  // no writer currently
++            } else if (errno == EINTR) {
++                continue;
++            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
++                break;
++            } else {
++                closeFd();
++                break;
++            }
++        }
++        return applied;
++    }
++
++private:
++    static constexpr std::size_t kMaxAcc = 4096;
++
++    void closeFd() {
++        if (fd_ >= 0) {
++            ::close(fd_);
++            fd_ = -1;
++        }
++        acc_.clear();
++    }
++
++    bool ensureOpen() {
++        if (fd_ >= 0) return true;
++        const char* home = std::getenv("HOME");
++        if (!home || !*home) return false;
++        std::string dir = std::string(home) + "/.config/fht-qam";
++        if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) return false;
++        std::string path = dir + "/find-events.fifo";
++
++        struct stat st {};
++        if (::lstat(path.c_str(), &st) == 0) {
++            if (!S_ISFIFO(st.st_mode) || st.st_uid != ::getuid()) {
++                if (!warned_) {
++                    std::fprintf(stderr, "fht-trackerd: find_boost: %s is not a valid FIFO\n", path.c_str());
++                    warned_ = true;
++                }
++                return false;
++            }
++        } else if (errno == ENOENT) {
++            if (::mkfifo(path.c_str(), 0600) != 0 && errno != EEXIST) return false;
++        } else {
++            return false;
++        }
++
++        int flags = O_RDONLY | O_NONBLOCK;
++#ifdef O_CLOEXEC
++        flags |= O_CLOEXEC;
++#endif
++#ifdef O_NOFOLLOW
++        flags |= O_NOFOLLOW;
++#endif
++        int fd = ::open(path.c_str(), flags);
++        if (fd < 0) return false;
++        if (::fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != ::getuid()) {
++            ::close(fd);
++            if (!warned_) {
++                std::fprintf(stderr, "fht-trackerd: find_boost: %s is not a valid FIFO\n", path.c_str());
++                warned_ = true;
++            }
++            return false;
++        }
++        fd_ = fd;
++        return true;
++    }
++
++    int fd_ = -1;
++    std::string acc_;
++    bool warned_ = false;
++};
++#endif
+ #include "common/cpu_place.h"
+ #include "common/cpu_watch.h"
+ #include "common/udp.h"
+@@ -366,6 +487,10 @@
+     std::mutex proc_cfg_m;          // config edits for the gesture settings (pinch, aim, dashboard) while running
+     Config proc_cfg = cfg;
+     std::atomic<bool> proc_cfg_changed{false};
++    // UmeFrame Quick Panel: hand_off_left/right (live) -> that side's tracker pipeline is skipped
++    std::atomic<uint8_t> hand_off_mask{static_cast<uint8_t>((cfg.get_bool("hand_off_left", false) ? 1 : 0) | (cfg.get_bool("hand_off_right", false) ? 2 : 0))};
++    // UmeFrame Quick Panel: hand_force_left/right (live) -> Force / Permanently Enable makes the hand win over a controller held in it
++    std::atomic<uint8_t> hand_force_mask{static_cast<uint8_t>((cfg.get_bool("hand_force_left", false) ? 1 : 0) | (cfg.get_bool("hand_force_right", false) ? 2 : 0))};
+     std::atomic<int64_t> backend_us_total{0}, backend_us_max{0};
+     std::atomic<int64_t> latency_us_total{0}, latency_us_max{0}, arrive_us_total{0};
+     std::atomic<bool> backend_ready{false};
+@@ -379,6 +504,11 @@
+     Pacing pace_send, pace_capture;
+     CpuWatch cpu_watch;   // under pace_m: core and clock of each tracking frame
+     BatteryWatch battery;
++    std::mutex qp_boost_m;
++    qp::BoostTiming qp_boost;
++#ifndef _WIN32
++    QpFindFifo qp_find_fifo;
++#endif
+     std::thread worker([&] {
+         // Tracking on the fast cores (tracker_cpus); the model's threads, made when the backend starts, stay with it.
+         log("tracking runs on %s", place_tracking_thread(cfg.get_string("tracker_cpus", "auto")).c_str());
+@@ -576,14 +706,36 @@
+             if (in.frames.empty()) { set.clear(); continue; }
+             // A hand holding a controller isn't tracked or searched for (pause_when_controllers_active): saves the
+             // tracking runs, and no half-tracked hand shows up around the controller.
++            const uint8_t qp_off = hand_off_mask.load();
++            const uint8_t qp_force = hand_force_mask.load();
+             {
+                 uint8_t h = head_feed.controller_held();  // held, minus the hands to look for (controller resting)
+-                in.paused = pause_held ? static_cast<uint8_t>(h & 3 & ~(h >> wire::kHeldLookShift)) : 0;
++                const uint8_t qp_base = pause_held ? static_cast<uint8_t>(h & 3 & ~(h >> wire::kHeldLookShift)) : 0;
++                in.paused = static_cast<uint8_t>((qp_base & ~qp_force) | qp_off);  // Quick Panel: hand_off always wins; force overrides controller-held only
++                in.hand_force = qp_force;
+                 in.held = pause_held ? static_cast<uint8_t>(h & 3) : 0;
++            }
++            uint64_t qp_boost_gen = 0;
++            {
++                const int64_t qp_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                    std::chrono::steady_clock::now().time_since_epoch()).count();
++                const uint8_t qp_allowed = static_cast<uint8_t>(qp_force & ~qp_off & ~in.paused);
++                qp::BoostTiming::Snapshot qp_st;
++                {
++                    std::lock_guard<std::mutex> lk(qp_boost_m);
++                    qp_st = qp_boost.poll(qp_now_ms, qp_allowed);
++                }
++                qp_boost_gen = qp_st.generation;
++                if (qp_st.just_extended)
++                    std::fprintf(stderr, "fht-trackerd: find_boost: extended phase until 4.5 s (mask %u)\n", qp_st.mask);
++                if (qp_st.expired)
++                    std::fprintf(stderr, "fht-trackerd: find_boost: window expired\n");
++                const uint8_t qp_sides = static_cast<uint8_t>(qp_st.mask & qp_allowed);
++                in.boost = qp_sides ? static_cast<uint8_t>(qp_sides | (qp_st.extended ? 4 : 0)) : 0;
+             }
+             in.controller_valid = 0;
+             for (int k = 0; k < 2; ++k)
+-                if ((in.paused & (1 << k)) && head_feed.controller_pos(k, in.controller[k]))
++                if (((in.paused | in.boost | in.hand_force) & (1 << k)) && head_feed.controller_pos(k, in.controller[k]))
+                     in.controller_valid |= static_cast<uint8_t>(1 << k);
+             if (!in.frames.empty()) {
+                 in.head_valid = head_feed.at(in.frames[0].timestamp_ns + head_off_ns, in.head);
+@@ -611,6 +763,21 @@
+             BackendOutput o = backend->process(in);
+             for (int k = 0; k < 2; ++k)
+                 if (in.paused & (1 << k)) o.hands[k].tracked = false;  // every backend, even ones that ignore it
++            {
++                uint8_t qp_qualified = 0;
++                for (int k = 0; k < 2; ++k) {
++                    const auto& hand = o.hands[k];
++                    if (hand.tracked && !hand.predicted && !hand.pose_only)
++                        qp_qualified |= static_cast<uint8_t>(1 << k);
++                }
++                qp::BoostTiming::ObserveResult qp_obs;
++                {
++                    std::lock_guard<std::mutex> lk(qp_boost_m);
++                    qp_obs = qp_boost.observe(qp_boost_gen, static_cast<uint8_t>(in.boost & 3), qp_qualified);
++                }
++                if (qp_obs.newly_confirmed)
++                    std::fprintf(stderr, "fht-trackerd: find_boost: hand confirmed, remaining mask %u\n", qp_obs.pending);
++            }
+             const auto measured_at = t0.time_since_epoch().count();
+             for (int k = 0; k < 2; ++k) {
+                 const auto& hand = o.hands[k];
+@@ -900,6 +1067,8 @@
+     int timing_bad = 0, head_resumes_seen = 0;  // rig index -> last frame
+     uint64_t token = 0, frames = 0, scene = 0, dark = 0;
+     auto start = Clock::now(), last_stats = start, last_reload = start;
++    QpConfigWatch config_watch;
++    config_watch.init(std::string(config_path));
+     std::string pc_note;  // the PC's UmeFrame doesn't match (fht-trackerd.pc, for the settings page)
+     Clock::time_point ready_at{};  // when the backend started (the settings check waits for it to read its own)
+     // Settings read only when the backend starts: changing them live does nothing until the tracker restarts.
+@@ -1164,7 +1333,21 @@
+                 }
+             }
+         }
+-        if (now - last_reload > std::chrono::seconds(1)) {
++#ifndef _WIN32
++        qp_find_fifo.drain(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count(),
++                           [&](int64_t qp_ms, uint8_t mask) {
++            std::lock_guard<std::mutex> lk(qp_boost_m);
++            if (mask == 0) {
++                qp_boost.cancel();
++                std::fprintf(stderr, "fht-trackerd: find_boost: cancelled\n");
++            } else {
++                qp_boost.request(qp_ms, mask);
++                std::fprintf(stderr, "fht-trackerd: find_boost: sides mask %u requested (1.5 s high, cap 4.5 s)\n", mask);
++            }
++        });
++#endif
++        const bool config_event = config_watch.changed();
++        if (config_event || now - last_reload > std::chrono::seconds(1)) {
+             last_reload = now;
+             if (uint32_t pc = head_feed.pc_address(); pc && pc != out.last_found) out.configure(cfg, pc);
+             if (std::string n = pc_mismatch(head_feed.pc_version(), wire::kCompactVersion); n != pc_note) {
+@@ -1191,6 +1374,16 @@
+                 bool a = cfg.get_bool("enabled", true);
+                 if (a != armed) log(a ? "armed (enabled = 1): tracking hands" : "disarmed (enabled = 0): no hands until enabled = 1");
+                 armed = a;
++                {
++                    uint8_t off = static_cast<uint8_t>((cfg.get_bool("hand_off_left", false) ? 1 : 0) | (cfg.get_bool("hand_off_right", false) ? 2 : 0));
++                    uint8_t prev_off = hand_off_mask.exchange(off);
++                    if (off != prev_off)
++                        log("hand_off: left %s, right %s (disabled side(s): no finder, tracking or output)", (off & 1) ? "off" : "on", (off & 2) ? "off" : "on");
++                    uint8_t hf = static_cast<uint8_t>((cfg.get_bool("hand_force_left", false) ? 1 : 0) | (cfg.get_bool("hand_force_right", false) ? 2 : 0));
++                    uint8_t prev_hf = hand_force_mask.exchange(hf);
++                    if (hf != prev_hf)
++                        log("hand_force: left %s, right %s (hand priority; controller-held pause overridden)", (hf & 1) ? "on" : "off", (hf & 2) ? "on" : "off");
++                }
+                 out.configure(cfg, head_feed.pc_address());
+                 {
+                     std::lock_guard<std::mutex> l(proc_cfg_m);
+@@ -1288,13 +1481,17 @@
+                 static_cast<unsigned long long>(builder.partial_sets()), pool.size());
+             capped = 0;
+             {
+-                static uint64_t last_full = 0, last_partial = 0;
++                static uint64_t last_full = 0, last_partial = 0, last_expired = 0;
+                 uint64_t df = builder.full_sets() - last_full, dp = builder.partial_sets() - last_partial;
++                uint64_t de = builder.expired_sets() - last_expired;
+                 last_full = builder.full_sets();
+                 last_partial = builder.partial_sets();
+-                if (dp > 20 && dp > df)
+-                    log("warning: most camera frames aren't lining up into sets (%llu partial vs %llu full); tracking "
+-                        "is running on fewer cameras than it should", static_cast<unsigned long long>(dp),
++                last_expired = builder.expired_sets();
++                // Partial sets with no expired wait are normal while the upper cameras run at half the lower
++                // cameras' scene rate (the builder predicts that rhythm); only timeouts mean broken alignment.
++                if (de > 5 && de > df / 4)
++                    log("warning: camera frames are timing out into partial sets (%llu expired, %llu partial vs %llu full); "
++                        "check camera timing", static_cast<unsigned long long>(de), static_cast<unsigned long long>(dp),
+                         static_cast<unsigned long long>(df));
+             }
+             if (!levels.empty()) log("brightness:%s", levels.c_str());
+diff --git a/src/backends/backend.h b/src/backends/backend.h
+--- a/src/backends/backend.h
++++ b/src/backends/backend.h
+@@ -53,6 +53,8 @@
+     bool head_valid = false;          // false: no head poses (head is identity; work head-relative)
+     uint8_t paused = 0;               // bit 0 left, bit 1 right: holding a controller, so don't track or look for it
+     uint8_t held = 0;                 // the same, including a controller resting in the hand (paused or not)
++    uint8_t boost = 0;                // UmeFrame Quick Panel find boost: bit 0 left, bit 1 right (force-find now)
++    uint8_t hand_force = 0;           // UmeFrame Quick Panel: bits of sides forced/permanently enabled (hand wins over controller-held pause)
+     // Positions (tracking space, like head) of the controllers in paused hands, when known: finds there are the
+     // hand holding it, often labeled as the other side.
+     uint8_t controller_valid = 0;
+diff --git a/src/backends/umetrack/umetrack_backend.cpp b/src/backends/umetrack/umetrack_backend.cpp
+--- a/src/backends/umetrack/umetrack_backend.cpp
++++ b/src/backends/umetrack/umetrack_backend.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <thread>
+ #include <cmath>
+ #include <cstdio>
+ #include <ctime>
+@@ -412,6 +413,8 @@
+     BackendOutput process(const BackendInput& in) override {
+         // Preserve the last controller position while a resting controller is being checked. The new sample
+         // deliberately masks positions of unpaused hands, so remember this before replacing ctl_valid_.
++        boost_ = in.boost;
++        hand_force_ = in.hand_force;
+         if (in.paused != paused_) {
+             for (int s = 0; s < 2; ++s) {
+                 bool now = in.paused & (1 << s), was = paused_ & (1 << s);
+@@ -955,6 +958,27 @@
+         for (const HandState& candidate : job->found.recovery_detector_fallbacks)
+             found.push_back({&candidate, false, true});
+         if (found.empty()) return;
++        // UmeFrame Quick Panel find boost: when that side's controller position is known, prefer the
++        // finder candidates near that controller (the hand is usually right there after pressing Force).
++        // Forced sides get the same near-controller order. No controller position -> keep the original order.
++        const unsigned qp_near_sides = static_cast<unsigned>(boost_ | hand_force_) & 3u;
++        if (qp_near_sides && room_ && ctl_valid_ && job->in.frames.size()) {
++            auto boost_ctl_dist = [&](const HandState* h, int side) -> float {
++                if (!(qp_near_sides & (1u << side)) || !(ctl_valid_ & (1u << side))) return 1e9f;
++                auto mh = mediapipe::from_openxr(*h);
++                Vec3 c = transform(job->world_from_head, center_of(mh));
++                return distance(c, ctl_[side]);
++            };
++            auto boost_key = [&](const SearchFind& f) -> float {
++                int side = f.hand->side == Side::Right ? 1 : 0;
++                float d = boost_ctl_dist(f.hand, side);
++                float wd = length(f.hand->joints[static_cast<int>(Joint::Wrist)].pose.position);
++                return d < 0.45f ? d : 1.0f + wd;  // near the controller first, otherwise the old wrist order
++            };
++            std::stable_sort(found.begin(), found.end(), [&](const SearchFind& a, const SearchFind& b) {
++                return boost_key(a) < boost_key(b);
++            });
++        }
+         std::vector<SourceCamera> wc;
+         world_cams(job->world_from_head, wc);
+         unsigned cache_rechecks = 0;
+@@ -970,11 +994,17 @@
+             }
+             std::array<Vec3, kMpJoints> mp{};
+             for (int j = 0; j < kMpJoints; ++j) mp[j] = transform(job->world_from_head, mp_head[j]);
++            const Vec3 fcen = center_of(mp);
++            const unsigned qp_forced = static_cast<unsigned>(hand_force_) & 3u;
++            const bool qp_one_forced = qp_forced == 1u || qp_forced == 2u;
++            const int qp_forced_side = qp_forced == 1u ? 0 : (qp_forced == 2u ? 1 : -1);
++            const bool qp_both_ctl = room_ && (ctl_valid_ & 3) == 3;
++            const bool qp_near_forced = qp_one_forced && room_ && (ctl_valid_ & (1u << qp_forced_side)) &&
++                                        distance(fcen, ctl_[qp_forced_side]) < 0.20f;
+             // The hand holding a controller (not tracked while held) is still seen by the detector, often labeled
+             // as the other side; Meta's model then rejected it, a wasted tracking run each time. Skip finds there.
+             {
+                 bool near = false;
+-                Vec3 fcen = center_of(mp);
+                 for (int k = 0; k < 2; ++k)
+                     if (room_ && (paused_ & ctl_valid_ & (1 << k)) && distance(fcen, ctl_[k]) < 0.20f) near = true;
+                 if (near) {
+@@ -991,10 +1021,19 @@
+                            distance(seen_pos_[sd], mp[0]) < r;
+                 };
+                 int other = 1 - side;
+-                if (!tracks_[other].active && !(paused_ & (1 << other)) && recent(other, 0.12f) && !recent(side, 0.12f)) {
++                if (!qp_near_forced && !tracks_[other].active && !(paused_ & (1 << other)) &&
++                    recent(other, 0.12f) && !recent(side, 0.12f)) {
+                     side = other;
+                     ++stats_.relabels;
+                 }
++            }
++            // Quick Panel: a forced side holds its controller; a candidate labeled the paused opposite side
++            // near the forced controller is that forced hand.
++            if (qp_both_ctl && qp_one_forced && side != qp_forced_side &&
++                (paused_ & (1 << side)) && (job->search_sides & (1u << qp_forced_side)) &&
++                qp_near_forced && distance(fcen, ctl_[1 - qp_forced_side]) >= 0.20f) {
++                side = qp_forced_side;
++                ++stats_.relabels;
+             }
+             if (independent_recovery_ && !(job->search_sides & (1u << side))) continue;
+             if (paused_ & (1 << side)) continue;  // holding a controller
+@@ -1029,7 +1068,7 @@
+                     ++stats_.dupes;
+                 }
+             }
+-            if (!taken && !find.landmark_verified) {
++            if (!taken && !find.landmark_verified && !(hand_force_ & (1u << side))) {
+                 auto now = Clock::now();
+                 rest_spots_.erase(std::remove_if(rest_spots_.begin(), rest_spots_.end(),
+                                                  [&](const Spot& sp) { return now >= sp.until; }),
+@@ -1112,6 +1151,7 @@
+         // after a rest in the hand: 4.9 and 10.5 s to the hands, against ~2 s otherwise.)
+         bool resting = (in.held & ~in.paused & 3) != 0;
+         bool holding = held_search_ms_ > 0 && (in.held & 3) && !resting;
++        const bool qp_forced_missing = ((in.hand_force & 3u) & missing) != 0;
+         double pace = 0;
+         if (!any) {
+             if (resting) pace = idle_search_ms_;
+@@ -1130,11 +1170,20 @@
+                                     idle_after_s_, idle_search_ms_);
+         }
+         double interval = search_interval_ms_;
+-        if (target >= 0) interval = std::min(interval, reacquire_ms_);
++        if (target >= 0 || qp_forced_missing) interval = std::min(interval, reacquire_ms_);
+         if (after_find_s_ > 0 && std::chrono::duration<double>(now - last_seed_).count() < after_find_s_)
+             interval = std::min(interval, after_find_ms_);
+         if (burst) interval = std::min(interval, 60.0);
+-        const bool search = free_side && (urgent || (pace > 0 ? since >= pace : !any || missing == 3 || since >= interval));
++        // UmeFrame Quick Panel find boost (Force Left/Right/Both, 1.5 s window): look for the boosted
++        // missing side(s) at 60 ms (100 ms for the wider boost) instead of the normal pacing.
++        const unsigned qp_boost_missing = static_cast<unsigned>(in.boost & 3) & missing;
++        if (qp_boost_missing) interval = std::min(interval, (in.boost & 4) ? 100.0 : 60.0);
++        const bool qp_boost_due = qp_boost_missing &&
++            (last_search_ == Clock::time_point{} || since >= interval);
++        const bool pace_due = pace > 0 ? since >= pace : (!any || missing == 3 || since >= interval);
++        const bool forced_due = pace > 0 ? since >= std::min(pace, reacquire_ms_) : pace_due;
++        const bool search = free_side && (urgent || qp_boost_due ||
++            (!qp_boost_missing && (qp_forced_missing ? forced_due : pace_due)));
+         // A settled pair often needs no background work. Allocate the job only when work is due.
+         if (search) {
+             job = std::make_unique<BgJob>();
+@@ -2170,6 +2219,8 @@
+     Clock::time_point last_verified_search_{};
+     double idle_after_s_ = 5, idle_search_ms_ = 100, held_search_ms_ = 500;
+     uint8_t paused_ = 0;  // sides holding a controller (BackendInput::paused)
++    uint8_t boost_ = 0;   // UmeFrame Quick Panel find boost mask (BackendInput::boost)
++    uint8_t hand_force_ = 0;  // Quick Panel: sides where Force / Permanently Enable wins
+     uint8_t ctl_valid_ = 0;  // ... and where those controllers are (tracking space), when known
+     Vec3 ctl_[2]{};
+     bool half_rate_ = false;
+diff --git a/src/common/qp_boost.h b/src/common/qp_boost.h
+new file mode 100644
+--- /dev/null
++++ b/src/common/qp_boost.h
+@@ -0,0 +1,156 @@
++#pragma once
++
++#include <cstdint>
++
++namespace qp {
++
++// Self-contained boost timing for the Quick Panel find command.
++// All times are monotonic milliseconds injected by the caller.
++class BoostTiming {
++public:
++    static constexpr std::int64_t kHighPhaseMs = 1500;
++    static constexpr std::int64_t kAbsoluteCapMs = 4500;
++
++    struct Snapshot {
++        std::uint8_t mask = 0;       // pending requested sides (bits 0 and 1)
++        std::uint8_t confirmed = 0;  // sides already stopped for this request
++        bool active = false;
++        bool extended = false;       // high (1.5 s) phase has ended
++        bool just_extended = false;  // transitioned to extended on this poll
++        bool expired = false;        // request hit the 4.5 s absolute cap
++        std::uint64_t generation = 0;
++    };
++
++    struct ObserveResult {
++        std::uint8_t newly_confirmed = 0;
++        std::uint8_t confirmed = 0;
++        std::uint8_t pending = 0;
++        bool finished = false;
++        std::uint64_t generation = 0;
++    };
++
++    // Latest request wins. A zero mask cancels immediately.
++    // Returns true if the request left boost active.
++    bool request(std::int64_t now_ms, std::uint8_t mask) {
++        mask &= 3;
++        ++generation_;
++        confirmed_ = 0;
++        confirm_count_[0] = confirm_count_[1] = 0;
++        extended_ = false;
++        high_started_ = false;
++        high_until_ms_ = 0;
++        mask_ = mask;
++        cap_until_ms_ = now_ms + kAbsoluteCapMs;
++        active_ = (mask != 0);
++        return active_;
++    }
++
++    void cancel() {
++        ++generation_;
++        active_ = false;
++        mask_ = 0;
++        confirmed_ = 0;
++        confirm_count_[0] = confirm_count_[1] = 0;
++        extended_ = false;
++        high_started_ = false;
++        high_until_ms_ = 0;
++        cap_until_ms_ = 0;
++    }
++
++    // Poll once per camera frame. eligible_mask is the subset of sides the
++    // worker may boost on this frame (hand_force, minus hand_off and paused).
++    // The high phase starts on the first frame with an eligible pending side;
++    // the absolute cap remains anchored to the command time in request().
++    Snapshot poll(std::int64_t now_ms, std::uint8_t eligible_mask = 3) {
++        eligible_mask &= 3;
++        Snapshot s;
++        s.generation = generation_;
++        if (!active_) return s;
++
++        if (now_ms >= cap_until_ms_) {
++            active_ = false;
++            mask_ = 0;
++            confirmed_ = 0;
++            confirm_count_[0] = confirm_count_[1] = 0;
++            extended_ = false;
++            high_started_ = false;
++            high_until_ms_ = 0;
++            s.expired = true;
++            s.generation = generation_;
++            return s;
++        }
++
++        const std::uint8_t pending = static_cast<std::uint8_t>(mask_ & ~confirmed_);
++        if (!high_started_ && (pending & eligible_mask) != 0) {
++            high_started_ = true;
++            high_until_ms_ = now_ms + kHighPhaseMs;
++        }
++        if (high_started_ && !extended_ && now_ms >= high_until_ms_) {
++            extended_ = true;
++            s.just_extended = true;
++        }
++
++        s.active = true;
++        s.mask = pending;
++        s.confirmed = confirmed_;
++        s.extended = extended_;
++        return s;
++    }
++
++    // Measurements for one processed frame. honored_mask is the subset of
++    // sides actually allowed to boost this frame. A side stops after two
++    // consecutive frames with qualified_mask set.
++    ObserveResult observe(std::uint64_t generation,
++                          std::uint8_t honored_mask,
++                          std::uint8_t qualified_mask) {
++        ObserveResult r;
++        r.generation = generation_;
++        if (!active_ || generation != generation_) return r;
++
++        std::uint8_t newly = 0;
++        for (int k = 0; k < 2; ++k) {
++            const std::uint8_t bit = static_cast<std::uint8_t>(1u << k);
++            if (!(mask_ & bit) || (confirmed_ & bit)) continue;
++            if (!(honored_mask & bit)) {
++                confirm_count_[k] = 0;
++                continue;
++            }
++            if (qualified_mask & bit) {
++                if (++confirm_count_[k] >= 2) {
++                    confirm_count_[k] = 0;
++                    confirmed_ |= bit;
++                    newly |= bit;
++                }
++            } else {
++                confirm_count_[k] = 0;
++            }
++        }
++
++        r.newly_confirmed = newly;
++        r.confirmed = confirmed_;
++        r.pending = static_cast<std::uint8_t>(mask_ & ~confirmed_);
++        if (r.pending == 0) {
++            active_ = false;
++            r.finished = true;
++        }
++        return r;
++    }
++
++    bool active() const { return active_; }
++    std::uint8_t requestedMask() const { return mask_; }
++    std::uint8_t confirmedMask() const { return confirmed_; }
++    std::uint64_t generation() const { return generation_; }
++
++private:
++    bool active_ = false;
++    std::uint8_t mask_ = 0;
++    std::uint8_t confirmed_ = 0;
++    int confirm_count_[2] = {0, 0};
++    bool extended_ = false;
++    bool high_started_ = false;
++    std::int64_t high_until_ms_ = 0;
++    std::int64_t cap_until_ms_ = 0;
++    std::uint64_t generation_ = 0;
++};
++
++}  // namespace qp
+diff --git a/src/common/qp_config_watch.h b/src/common/qp_config_watch.h
+new file mode 100644
+--- /dev/null
++++ b/src/common/qp_config_watch.h
+@@ -0,0 +1,94 @@
++#pragma once
++
++// Quick Panel native patch handshake marker. The daemon greps this string in
++// the driver/tracker binaries and compares the version with the panel version.
++#define QP_PATCH_VERSION "0.6.7"
++#if defined(__GNUC__) || defined(__clang__)
++__attribute__((used))
++#endif
++static const char kQpPatchVersionMarker[] = "QP_PATCH_VERSION=" QP_PATCH_VERSION;
++
++#include <string>
++
++#if defined(__linux__)
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/inotify.h>
++#include <unistd.h>
++#endif
++
++// Watches one config file through its parent directory. Linux uses inotify;
++// other platforms compile to a no-op that never reports changes.
++class QpConfigWatch {
++public:
++    QpConfigWatch() = default;
++    ~QpConfigWatch() { close(); }
++    QpConfigWatch(const QpConfigWatch&) = delete;
++    QpConfigWatch& operator=(const QpConfigWatch&) = delete;
++
++    // Call once for the watched file. Idempotent; true if the watch is active.
++    bool init(const std::string& path) {
++        if (attempted_) return fd_ >= 0;
++        attempted_ = true;
++#if defined(__linux__)
++        const auto slash = path.find_last_of('/');
++        const std::string dir = slash == std::string::npos ? std::string(".")
++                                : slash == 0 ? std::string("/") : path.substr(0, slash);
++        name_ = slash == std::string::npos ? path : path.substr(slash + 1);
++        if (name_.empty()) return false;
++        fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++        if (fd_ < 0) return false;
++        if (::inotify_add_watch(fd_, dir.c_str(), IN_MOVED_TO | IN_CLOSE_WRITE) < 0) {
++            ::close(fd_);
++            fd_ = -1;
++            return false;
++        }
++        return true;
++#else
++        (void)path;
++        return false;
++#endif
++    }
++
++    bool initialized() const { return attempted_; }
++
++    // Nonblocking bounded drain; true if the watched filename had an event.
++    bool changed() {
++#if defined(__linux__)
++        if (fd_ < 0) return false;
++        bool hit = false;
++        alignas(struct inotify_event) char buf[4096];
++        for (int reads = 0; reads < 16; ++reads) {
++            const ssize_t len = ::read(fd_, buf, sizeof(buf));
++            if (len < 0) {
++                if (errno == EINTR) continue;
++                break;
++            }
++            if (len == 0) break;
++            for (ssize_t off = 0; off + static_cast<ssize_t>(sizeof(struct inotify_event)) <= len;) {
++                const auto* ev = reinterpret_cast<const struct inotify_event*>(buf + off);
++                if (ev->len && name_ == ev->name) hit = true;
++                off += static_cast<ssize_t>(sizeof(struct inotify_event) + ev->len);
++            }
++            if (len < static_cast<ssize_t>(sizeof(buf))) break;
++        }
++        return hit;
++#else
++        return false;
++#endif
++    }
++
++    void close() {
++#if defined(__linux__)
++        if (fd_ >= 0) ::close(fd_);
++#endif
++        fd_ = -1;
++    }
++
++private:
++    bool attempted_ = false;
++    int fd_ = -1;
++#if defined(__linux__)
++    std::string name_;
++#endif
++};

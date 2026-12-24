@@ -1,11 +1,11 @@
-# UmeFrame 源码补丁与安装（Quick Panel v0.6.0）
+# UmeFrame 源码补丁与安装（Quick Panel v0.6.7）
 
 ## 为什么需要
 
 官方 UmeFrame 的 `driver.txt` 只有全局 `controllers_with_hands = true|false`，没有左/右手开关。
 Quick Panel 的 **强制左手/右手、永久关闭左/右手、永久开启左/右手** 需要按侧控制，同时还要让驱动、tracker 和找手加速配合工作。
 
-当前 v0.6.0 使用统一补丁 [`quick-panel.patch`](quick-panel.patch)，由 [`apply_qp.py`](apply_qp.py) 检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。Framely 安装 hook 不会自动应用此补丁，仍由用户在需要单侧功能时手动运行 `apply_qp.py`。
+当前 v0.6.7 使用统一补丁 [`quick-panel.patch`](quick-panel.patch)，由 [`apply_qp.py`](apply_qp.py) 检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。Framely 安装 hook 不会自动应用此补丁，仍由用户在需要单侧功能时手动运行 `apply_qp.py`。
 
 ## 与 Framely 插件配合
 
@@ -70,7 +70,7 @@ python3 device/patch/apply_qp.py --generate PRISTINE_SOURCE_ROOT MODIFIED_SOURCE
 
 ## 混合补丁状态与自动回退
 
-驱动和 tracker 必须同时具备 v0.6.0 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
+驱动和 tracker 必须同时具备 v0.6.7 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
 
 - 驱动：`driver_supports_perhand()` 在 `driver_fht.so` 中查找 `hand_off_` 与 `controllers_with_hands_` 标记。
 - tracker：`tracker_supports_handoff()` 在 `bin/fht-trackerd` 中查找 `hand_off_left` 与 `hand_force_left` 标记。
@@ -162,7 +162,7 @@ python3 device/patch/apply_qp.py --check ~/UmeFrame-src
 # 期望：OK: quick-panel.patch is already fully applied ...
 
 # 两个二进制都应包含单侧补丁标记
-grep -c hand_off_left "$HOME/.local/share/frame-hand-tracking/driver/fht/bin/linux_arm64/driver_fht.so"
+grep -c hand_off_left "$HOME/.local/share/frame-hand-tracking/driver/fht/bin/linuxarm64/driver_fht.so"
 grep -c hand_force_left "$HOME/.local/share/frame-hand-tracking/bin/fht-trackerd"
 ```
 

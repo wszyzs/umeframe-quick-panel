@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UmeFrame 快捷面板 · Framely 插件窗口预览</title>
+<style>
+  :root{
+    --bg:#141d28;--win:#101820;--win-line:#22303f;
+    --ink:#edf2fa;--muted:#acb9cf;--dim:#6f7d8e;
+    --accent:#66c0f4;--accent-2:#3d9be0;--line:#334257;
+    --green:#57d17a;--red:#ff5c5c;--amber:#ffe0a3;
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  html,body{min-height:100%;margin:0}
+  body{
+    background:radial-gradient(1100px 760px at 40% 0%,#1c2a3a 0%,var(--bg) 72%);
+    color:#c7d5e0;font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:24px;
+  }
+  button{font:inherit}
+  .demo{width:min(1120px,100%);display:grid;grid-template-columns:minmax(260px,1fr) 620px;gap:36px;align-items:center}
+  .intro h1{margin:0 0 12px;font-size:30px;line-height:1.18;color:#eef4fb;letter-spacing:.2px}
+  .intro p{margin:10px 0;color:var(--muted);font-size:15px;line-height:1.68}
+  .intro code{color:#9fd2ff;background:#101b29;border:1px solid #28405a;border-radius:6px;padding:1px 5px;font-size:13px}
+  .points{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+  .points li{position:relative;padding-left:20px;color:var(--muted);font-size:14px;line-height:1.55}
+  .points li::before{content:"";position:absolute;left:2px;top:8px;width:7px;height:7px;border-radius:50%;background:#3d5b7d}
+  .tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:22px}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:11px;border:1px solid var(--line);background:#131c27;color:#d5e0ee;font-size:13px;font-weight:700}
+  .pill::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px rgba(102,192,244,.55)}
+  .pill.ok::before{background:var(--green);box-shadow:0 0 8px rgba(87,209,122,.55)}
+  .reset-btn{padding:8px 14px;border-radius:11px;border:1px solid #3b4c62;background:#17222f;color:#d4deeb;font-size:13.5px;font-weight:600;cursor:pointer}
+  .reset-btn:hover{background:#1e2d40;border-color:#54708f}
+
+  /* Simulated Framely plugin window (the window opened from the plugin list) */
+  .win{
+    width:620px;max-width:100%;background:var(--win);border:1px solid var(--win-line);border-radius:18px;
+    box-shadow:0 36px 100px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.035);overflow:hidden;
+    display:flex;flex-direction:column;
+  }
+  .win-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#0c131b;border-bottom:1px solid var(--win-line)}
+  .win-title{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;color:#cfdcec;letter-spacing:.2px}
+  .win-dot{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#3d9be0,#1f6fb8);display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800}
+  .win-x{width:30px;height:30px;border-radius:9px;border:1px solid #2c3d51;background:#131d29;color:#9fb0c4;font-size:16px;line-height:1;display:grid;place-items:center;cursor:default}
+  .win-body{padding:20px;font-size:18px;line-height:1.45}
+
+  /* The following classes mirror framely/page.js (real quick page) */
+  .qam-title{font-size:24px;font-weight:800;margin:0 0 12px;color:var(--ink)}
+  .qam-meta{color:var(--muted);font-size:15px;margin:0 0 18px}
+  .qam-notice{padding:16px;border-radius:8px;background:#443b1e;color:var(--amber);margin-bottom:18px;line-height:1.55;font-size:17px}
+  .qam-notice strong{display:block;margin-bottom:6px;font-size:17px}
+  .qam-notice .qam-notice-line{margin-top:8px}
+  .qam-status{display:flex;align-items:center;gap:10px;margin-bottom:20px;font-size:18px}
+  .qam-dot{width:12px;height:12px;border-radius:50%;background:#666}
+  .qam-dot.ok{background:var(--green)}.qam-dot.down{background:var(--red)}
+  .qam-btn{padding:12px 18px;border:1px solid #52627a;border-radius:6px;background:#24333e;color:var(--ink);font:inherit;cursor:pointer;min-height:48px}
+  .qam-btn:disabled{opacity:.5;cursor:default}
+  .qam-diag-note{margin:22px 0 8px;padding-top:18px;border-top:1px solid #24333e;color:var(--muted);font-size:15px;line-height:1.55}
+  .qam-diag-btn{width:100%;min-height:54px;background:linear-gradient(180deg,#2377c9,#195f9f);border-color:#4d94d8;color:#fff;font-size:19px;font-weight:800}
+  .qam-diag-btn:hover:not(:disabled){filter:brightness(1.1)}
+  .qam-diag-btn:disabled{opacity:.55;cursor:default;filter:none}
+  .qam-report{margin-top:14px;display:none;padding:16px;border-radius:8px;background:#0d141c;border:1px solid #2a3a4d;line-height:1.55}
+  .qam-report.visible{display:block}
+  .qam-report-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;font-size:17px;font-weight:700;margin-bottom:12px;color:var(--ink)}
+  .qam-report-size{color:#9fd2ff;font-variant-numeric:tabular-nums;flex:0 0 auto}
+  .qam-saved{margin:0 0 12px;padding:12px;border-radius:6px;background:#101c2b;border:1px solid #2b537d}
+  .qam-saved-line{font-size:14px;color:#9fd2ff;font-weight:700;margin-bottom:8px}
+  .qam-saved-path{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .qam-path-full{flex:1;min-width:0;margin:0;color:#eaf2ff;background:#0b1119;border:1px solid #26384e;border-radius:6px;padding:7px 9px;font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:13px;line-height:1.45;white-space:pre-wrap;word-break:break-all}
+  .qam-saved-path .qam-copy{flex:0 0 auto}
+  .qam-download{display:flex;align-items:center;justify-content:center;min-height:52px;border-radius:8px;background:#2e7d32;border:1px solid #4caf50;color:#fff;font-weight:700;font-size:18px;text-decoration:none}
+  .qam-download:hover{background:#35913a}
+  .qam-report-more{margin-top:12px;border:1px solid #2a3a4d;border-radius:6px;background:#0a1017;overflow:hidden}
+  .qam-report-more summary{cursor:pointer;padding:10px 12px;color:#9fd2ff;font-size:15px;font-weight:600}
+  .qam-report-more-body{padding:0 12px 12px}
+  .qam-muted{color:var(--muted);font-size:14px;margin:4px 0}
+  .qam-mono{display:block;margin:6px 0 10px;padding:9px 10px;border-radius:6px;background:#111c29;border:1px solid #26384e;color:#9fd2ff;font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:13px;white-space:pre-wrap;word-break:break-all}
+  .qam-copy{align-self:flex-start;padding:9px 12px;border-radius:6px;border:1px solid #52627a;background:#24333e;color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+  .qam-copy:hover{background:#2c4052;border-color:#6a84a3}
+  .qam-privacy{margin-top:12px;color:var(--muted);font-size:13px;line-height:1.55}
+
+  @media (max-width:980px){
+    .demo{grid-template-columns:1fr;justify-items:center}
+    .intro{max-width:620px}
+  }
+</style>
+</head>
+<body>
+<div class="demo">
+  <section class="intro">
+    <h1>Framely 插件窗口<br>导出诊断预览（中文）</h1>
+    <p>在 Framely 插件列表里点击 <code>UmeFrame 快捷面板</code> 打开的窗口。此页按真实的 <code>framely/page.js</code> 渲染内容与文案做静态预览，不连接设备。</p>
+    <ul class="points">
+      <li>界面已中文化：标题、开关语义提示、守护进程状态、导出诊断全部为简体中文。</li>
+      <li>窗口里没有卸载按钮：卸载使用 Framely 插件菜单（⋮）的原生卸载，会执行完整的分阶段清理并还原 UmeFrame 配置。</li>
+      <li>大号「导出诊断」按钮：点击后模拟打包，展示「已导出到：下载文件夹」、完整路径与复制、下载诊断包链接，以及折叠的「其他取回方式」。</li>
+      <li>显示版本 0.6.7 与守护进程「运行中」状态；诊断包不会自动上传，日志可能含局域网地址，分享前请自查。</li>
+    </ul>
+    <div class="tools">
+      <span class="pill" id="statePill">初始状态</span>
+      <button class="reset-btn" id="resetBtn" type="button">重置演示</button>
+    </div>
+  </section>
+
+  <main class="win" aria-label="Framely 插件窗口预览">
+    <div class="win-bar">
+      <div class="win-title"><span class="win-dot">U</span>Framely · 插件窗口预览</div>
+      <div class="win-x" aria-hidden="true">×</div>
+    </div>
+    <div class="win-body">
+      <h1 class="qam-title">UmeFrame 快捷面板</h1>
+      <p class="qam-meta">版本: 0.6.7 · UmeFrame 1.2.0+ · 无需 sudo</p>
+
+      <div class="qam-notice">
+        <strong>⚠ 开关语义（请先阅读）</strong>
+        <div>关闭插件开关 = 从备份还原 UmeFrame，并重置所有面板设置；重新开启 = 全新初始状态，设置不会保留。</div>
+        <div class="qam-notice-line">卸载请使用 Framely 插件菜单（⋮）中的原生卸载，它会执行完整的分阶段清理并解除配置修改。</div>
+      </div>
+
+      <div class="qam-status">
+        <span class="qam-dot ok" aria-hidden="true"></span>
+        <span>守护进程状态: 运行中</span>
+      </div>
+
+      <div class="qam-diag-note">打包最近日志、状态与配置，便于排查问题；不会自动上传。</div>
+      <button class="qam-btn qam-diag-btn" id="exportDiagBtn" type="button">导出诊断</button>
+
+      <div class="qam-report" id="diagReport" role="status">
+        <div class="qam-report-head">
+          <span>诊断包已生成</span>
+          <span class="qam-report-size" id="diagSize">28.8 KiB (29459 B)</span>
+        </div>
+        <div class="qam-saved">
+          <div class="qam-saved-line">已导出到：下载文件夹</div>
+          <div class="qam-saved-path">
+            <code class="qam-path-full" id="diagFullPath">/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz</code>
+            <button class="qam-copy" id="copyPathBtn" type="button">复制路径</button>
+          </div>
+        </div>
+        <a class="qam-download" id="diagDownload" href="http://127.0.0.1:17872/api/diagnostics" target="_blank" rel="noopener">下载诊断包</a>
+        <details class="qam-report-more" id="diagMore">
+          <summary>其他取回方式</summary>
+          <div class="qam-report-more-body">
+            <div class="qam-muted">归档路径</div>
+            <code class="qam-mono" id="diagPath">/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz</code>
+            <div class="qam-muted">在电脑上执行以下命令取回归档：</div>
+            <code class="qam-mono" id="diagCmd">scp steamos@&lt;Frame-IP&gt;:/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz .</code>
+            <button class="qam-copy" id="copyCmdBtn" type="button">复制命令</button>
+          </div>
+        </details>
+        <div class="qam-privacy">隐私提示：诊断包包含最近日志（journal / qam.log），其中可能含有局域网 URL 等本地网络信息。不会自动上传；请仅发送给可信的维护者，并在附加到 GitHub issue 前自行检查。</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var ARCHIVE_PATH = '/home/steamos/Downloads/fht-qam-diagnostics-20261224-071536-539.tar.gz';
+  var $ = function (id) { return document.getElementById(id); };
+  var exportBtn = $('exportDiagBtn');
+  var report = $('diagReport');
+  var statePill = $('statePill');
+  var busyTimer = null, copyTimer = null, copyCmdTimer = null;
+
+  function setPill(text, ok) {
+    statePill.textContent = text;
+    statePill.classList.toggle('ok', !!ok);
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyText(btn, text, idleLabel) {
+    if (!text || text === '-') return;
+    function done() {
+      btn.textContent = '已复制';
+      var timerKey = btn === $('copyPathBtn') ? 'copyTimer' : 'copyCmdTimer';
+      clearTimeout(timerKey === 'copyTimer' ? copyTimer : copyCmdTimer);
+      var t = setTimeout(function () { btn.textContent = idleLabel; }, 1600);
+      if (timerKey === 'copyTimer') copyTimer = t; else copyCmdTimer = t;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { if (fallbackCopy(text)) done(); });
+        return;
+      }
+    } catch (e) {}
+    if (fallbackCopy(text)) done();
+  }
+  function resetDemo() {
+    clearTimeout(busyTimer); clearTimeout(copyTimer); clearTimeout(copyCmdTimer);
+    exportBtn.disabled = false;
+    exportBtn.textContent = '导出诊断';
+    report.classList.remove('visible');
+    $('diagMore').open = false;
+    $('diagFullPath').textContent = ARCHIVE_PATH;
+    $('diagPath').textContent = ARCHIVE_PATH;
+    $('diagCmd').textContent = 'scp steamos@<Frame-IP>:' + ARCHIVE_PATH + ' .';
+    $('copyPathBtn').textContent = '复制路径';
+    $('copyCmdBtn').textContent = '复制命令';
+    setPill('初始状态', false);
+  }
+  function runExport() {
+    if (exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    exportBtn.textContent = '正在打包诊断信息…';
+    report.classList.remove('visible');
+    setPill('正在打包诊断信息…', false);
+    busyTimer = setTimeout(function () {
+      exportBtn.disabled = false;
+      exportBtn.textContent = '导出诊断';
+      $('diagMore').open = false;
+      report.classList.add('visible');
+      setPill('已导出 · 诊断包已生成', true);
+    }, 450);
+  }
+  exportBtn.addEventListener('click', runExport);
+  $('copyPathBtn').addEventListener('click', function () {
+    copyText($('copyPathBtn'), $('diagFullPath').textContent || '', '复制路径');
+  });
+  $('copyCmdBtn').addEventListener('click', function () {
+    copyText($('copyCmdBtn'), $('diagCmd').textContent || '', '复制命令');
+  });
+  $('resetBtn').addEventListener('click', resetDemo);
+  window.__demoExport = runExport;
+  window.__demoReset = resetDemo;
+  resetDemo();
+  if (location.hash === '#exported') busyTimer = setTimeout(runExport, 60);
+})();
+</script>
+</body>
+</html>

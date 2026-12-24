@@ -14,6 +14,18 @@ DEVICE="$SRC_DIR/device"
 INSTALL_DIR=${FHT_QAM_INSTALL_DIR:-$HOME/.local/share/umeframe-quick-panel}
 CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/fht-qam
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+if [ -n "${FHT_QAM_DIAGNOSTICS_DIR:-}" ]; then
+    DIAGNOSTICS_DIR=$FHT_QAM_DIAGNOSTICS_DIR
+elif command -v xdg-user-dir >/dev/null 2>&1; then
+    _xdg_download=$(xdg-user-dir DOWNLOAD 2>/dev/null || true)
+    if [ -n "$_xdg_download" ] && [ "$_xdg_download" != "$HOME" ]; then
+        DIAGNOSTICS_DIR=$_xdg_download
+    else
+        DIAGNOSTICS_DIR=$HOME/Downloads
+    fi
+else
+    DIAGNOSTICS_DIR=$HOME/Downloads
+fi
 PORT=${FHT_QAM_PORT:-17872}
 
 PY=$(command -v python3 || true)
@@ -21,7 +33,7 @@ PY=$(command -v python3 || true)
 [ -x "$PY" ] || { echo "python3 not found"; exit 1; }
 
 echo "[1/5] Copying files to $INSTALL_DIR"
-mkdir -p "$INSTALL_DIR/lang" "$CFG_DIR" "$UNIT_DIR"
+mkdir -p "$INSTALL_DIR/lang" "$CFG_DIR" "$UNIT_DIR" "$DIAGNOSTICS_DIR"
 cp "$DEVICE/fht_qamd.py" "$INSTALL_DIR/fht_qamd.py"
 cp "$DEVICE/fht_qam.js" "$INSTALL_DIR/fht_qam.js"
 [ -f "$SRC_DIR/VERSION" ] && cp "$SRC_DIR/VERSION" "$INSTALL_DIR/VERSION" || true
@@ -35,6 +47,10 @@ sed -e "s|@PY@|$PY|g" -e "s|@INSTALL@|$INSTALL_DIR|g" \
 
 echo "[3/5] Reloading user systemd"
 systemctl --user daemon-reload
+
+# Record Framely ownership so the daemon can notify Framely to remove its
+# registry entry when the panel's own uninstall flow runs.
+printf '%s\n' "${FRAMELY_PLUGIN_ID:-ume.umeframe-quick-panel}" > "$INSTALL_DIR/.framely-managed"
 
 echo "[4/5] Starting service (Framely-managed; autostart disabled)"
 systemctl --user disable fht-qam.service >/dev/null 2>&1 || true

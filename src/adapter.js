@@ -17,9 +17,12 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.6.0';
+  var QP_VERSION = '0.6.7';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
+  var HEARTBEAT_MS = 1300;
+  var HEARTBEAT_TIMEOUT_MS = 1200;
+  var HEARTBEAT_MAX_FAILS = 3;
   var TAB_ID = 'fht-qam-tab';
   var PANEL_ID = 'fht-qam-panel';
   var HOST_ID = 'fht-qam-root';
@@ -42,12 +45,19 @@
     tickTimer: null, pollTimer: null,
     firstRunPending: false, bootStarted: false, bootTimer: null,
     uninstallRunning: false, uninstallProgress: null,
-    uninstallPollTimer: null, uninstallPollInFlight: false
+    uninstallPollTimer: null, uninstallPollInFlight: false,
+    mismatchBusy: false, mismatchNoticePending: false,
+    mismatchRestored: false, mismatchDeferred: false, mismatchTimers: [],
+    mismatchRestoreWarning: '', diagBusy: false, diagCopied: false, diagTimer: null,
+    diagPathCopied: false, diagPathTimer: null, backupChoiceBusy: false, backupNeverShow: false
   };
 
   /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
   var shadow = null, host = null, el = null, forceBtns = [];
   var wrapperEl = null, tabEl = null, tpl = null, active = false;
+  var hiddenWrappers = [];
+  var tornDown = false;
+  var hbTimer = null, hbInFlight = false, hbFails = 0, hbCtrl = null;
 
   function $(id) { return shadow ? shadow.getElementById(id) : null; }
   function qsa(sel) { return shadow ? Array.prototype.slice.call(shadow.querySelectorAll(sel)) : []; }
@@ -72,7 +82,82 @@
     if (!srv || !srv.force || !srv.master) return 0;
     return Math.max(0, srv.force.endsAt - now());
   }
-  function canModify() { return !!(srv && srv.modifiedApplied && srv.backupExists); }
+  function canModify() {
+    if (!srv || srv.umeInstalled === false) return false;
+    if (!srv.modifiedApplied) return false;
+    if (srv.backupExists === true) return true;
+    /* Backup missing but the user chose 是/continue: writes stay enabled on the
+     * live files (restore remains unavailable until re-applied). */
+    return !!(srv.backupMissing === true && srv.backupMissingChoice === 'continue');
+  }
+
+  /* ------------------------------------------------------------------ daemon status flags
+   * Patch-version mismatch / safe mode / update-restore-replay lock.
+   * Tolerant readers keep the UI stable while the daemon status schema settles. */
+  function mismatchInfo() {
+    if (!srv) return null;
+    var raw = srv.patchMismatch;
+    if (raw === undefined || raw === null) raw = srv.patch_mismatch;
+    if (raw === undefined || raw === null) raw = srv.versionMismatch;
+    if (!raw) return null;
+    if (typeof raw === 'object') return raw;
+    return { active: !!raw };
+  }
+  function patchMismatchActive() {
+    if (!srv) return false;
+    if (srv.patchMismatch !== undefined) return srv.patchMismatch === true;
+    var m = mismatchInfo();
+    return !!m;
+  }
+  function safeModeActive() {
+    if (srv && (srv.safeMode === true || (srv.patchSafeMode === true && srv.patchMismatch === true))) return true;
+    return !!(ui.mismatchDeferred && patchMismatchActive() && !(srv && srv.patchSafeMode));
+  }
+  function mismatchDialogPending() {
+    if (!srv) return false;
+    if (ui.mismatchBusy || ui.mismatchNoticePending) return false;
+    if (ui.mismatchDeferred || ui.mismatchRestored) return false;
+    if (srv.showPatchMismatchDialog !== undefined) return srv.showPatchMismatchDialog === true;
+    return patchMismatchActive() && !safeModeActive() && !srv.patchMismatchHandled;
+  }
+  /* Backup-missing dialog / degraded mode (0.6.7).
+   * showBackupMissingDialog → block until the user picks 否 (safe/read-only) or
+   * 是 (continue: writes enabled, restore stays disabled). The choice persists
+   * in state.json (backupMissingChoice), so the dialog never re-shows once set. */
+  function backupMissingActive() { return !!(srv && srv.backupMissing === true); }
+  function backupMissingChoice() {
+    var c = srv ? srv.backupMissingChoice : null;
+    return (c === 'safe' || c === 'continue') ? c : null;
+  }
+  function syncBackupMissingModal() {
+    if (!el || !el.backupMissingBackdrop) return;
+    var show = !!(srv && srv.showBackupMissingDialog === true) || !!ui.backupChoiceBusy;
+    if (srv && srv.umeInstalled === false) show = false;
+    el.backupMissingBackdrop.classList.toggle('show', show);
+    if (el.backupMissingNo) el.backupMissingNo.disabled = !!ui.backupChoiceBusy;
+    if (el.backupMissingYes) el.backupMissingYes.disabled = !!ui.backupChoiceBusy;
+    if (el.backupMissingNeverBtn) el.backupMissingNeverBtn.setAttribute('aria-checked', String(!!ui.backupNeverShow));
+  }
+  function answerBackupMissing(choice) {
+    if (ui.backupChoiceBusy) return;
+    ui.backupChoiceBusy = true;
+    render();
+    act('backup_missing_choice', { choice: choice, suppress: !!ui.backupNeverShow }, function (err, data) {
+      ui.backupChoiceBusy = false;
+      if (disposed) return;
+      if (err || (data && data.ok === false)) {
+        render();
+        return;
+      }
+      render();
+    });
+  }
+  function updateLockActive() {
+    if (!srv) return false;
+    if (srv.updateLocked === true || srv.updateReplayPending === true) return true;
+    var phase = srv.updatePhase;
+    return phase === 'restoring' || phase === 'installing' || phase === 'replay_pending';
+  }
   function rendered(node) {
     if (!node) return false;
     var r = node.getBoundingClientRect();
@@ -80,6 +165,18 @@
   }
   function classList(node) {
     return String((node && node.className) || '').split(/\s+/).filter(Boolean);
+  }
+  function rememberHiddenWrapper(node) {
+    if (!node) return;
+    for (var i = 0; i < hiddenWrappers.length; i++) if (hiddenWrappers[i].el === node) return;
+    hiddenWrappers.push({ el: node, prev: node.style.display });
+  }
+  function restoreStockWrappers() {
+    var list = hiddenWrappers;
+    hiddenWrappers = [];
+    list.forEach(function (rec) {
+      try { if (rec.el && rec.el.style) rec.el.style.display = rec.prev; } catch (e) {}
+    });
   }
 
   /* ------------------------------------------------------------------ API */
@@ -128,6 +225,273 @@
     });
   }
 
+  /* ------------------------------------------------------------------ patch version mismatch / safe mode */
+  var MISMATCH_RESTORE_ACTION = 'restore';
+  var MISMATCH_DEFER_ACTION = 'patch_mismatch_defer';
+
+  function clearMismatchTimers() {
+    if (ui.mismatchTimers && ui.mismatchTimers.length) {
+      ui.mismatchTimers.forEach(function (id) { clearTimeout(id); });
+    }
+    ui.mismatchTimers = [];
+  }
+  function setMismatchView(view) {
+    if (!el || !el.mismatchMain) return;
+    el.mismatchMain.hidden = view !== 'main';
+    el.mismatchProgress.hidden = view !== 'progress';
+    el.mismatchDone.hidden = view !== 'done';
+  }
+  function syncMismatchModal() {
+    if (!el || !el.mismatchBackdrop) return;
+    if (!patchMismatchActive()) {
+      ui.mismatchRestored = false;
+      ui.mismatchDeferred = false;
+    } else if (srv) {
+      if (srv.patchSafeMode === true) ui.mismatchDeferred = false;
+      if (srv.patchMismatchHandled === true) ui.mismatchRestored = false;
+    }
+    if (ui.mismatchBusy || ui.mismatchNoticePending) {
+      el.mismatchBackdrop.classList.add('show');
+      return;
+    }
+    if (mismatchDialogPending()) {
+      if (!el.mismatchBackdrop.classList.contains('show')) setMismatchView('main');
+      el.mismatchBackdrop.classList.add('show');
+    } else {
+      el.mismatchBackdrop.classList.remove('show');
+    }
+  }
+  function deferMismatch() {
+    if (ui.mismatchBusy) return;
+    ui.mismatchDeferred = true;
+    setMismatchView('main');
+    render();
+    request('POST', '/api/action', { action: MISMATCH_DEFER_ACTION }, function (err, data) {
+      if (disposed) return;
+      if (err || (data && data.ok === false)) {
+        ui.mismatchDeferred = false;
+        if (el) toast((data && data.error) || t('netError'));
+        render();
+      } else {
+        refresh();
+      }
+    });
+  }
+  function startMismatchRestore() {
+    if (ui.mismatchBusy) return;
+    clearMismatchTimers();
+    ui.mismatchRestoreWarning = '';
+    syncMismatchWarning();
+    ui.mismatchBusy = true;
+    setMismatchView('progress');
+    if (el.mismatchBar) {
+      el.mismatchBar.classList.remove('done');
+      el.mismatchBar.setAttribute('aria-valuenow', '0');
+    }
+    if (el.mismatchBarFill) el.mismatchBarFill.style.width = '0%';
+    var responded = null, minDone = false, finished = false;
+    function setPct(v) {
+      if (!el || !el.mismatchBarFill) return;
+      el.mismatchBarFill.style.width = v + '%';
+      if (el.mismatchBar) el.mismatchBar.setAttribute('aria-valuenow', String(v));
+    }
+    function finish() {
+      if (finished || !responded || !minDone) return;
+      finished = true;
+      ui.mismatchBusy = false;
+      if (responded.ok) {
+        ui.mismatchRestored = true;
+        ui.mismatchNoticePending = true;
+        ui.mismatchRestoreWarning = (responded.data && responded.data.warning) ? String(responded.data.warning) : '';
+        syncMismatchWarning();
+        if (el.mismatchBar) el.mismatchBar.classList.add('done');
+        setMismatchView('done');
+        el.mismatchBackdrop.classList.add('show');
+        render();
+        refresh();
+      } else {
+        setMismatchView('main');
+        if (el) toast(t('mismatchRestoreFailed'));
+        render();
+      }
+    }
+    ui.mismatchTimers.push(setTimeout(function () { setPct(10); }, 30));
+    ui.mismatchTimers.push(setTimeout(function () { setPct(44); }, 300));
+    ui.mismatchTimers.push(setTimeout(function () { setPct(76); }, 650));
+    ui.mismatchTimers.push(setTimeout(function () { setPct(100); }, 950));
+    ui.mismatchTimers.push(setTimeout(function () { minDone = true; finish(); }, 1000));
+    request('POST', '/api/action', { action: MISMATCH_RESTORE_ACTION }, function (err, data) {
+      responded = { ok: !err && !!data && data.ok !== false, err: err, data: data };
+      finish();
+    });
+  }
+  function dismissMismatchNotice() {
+    ui.mismatchNoticePending = false;
+    ui.mismatchRestoreWarning = '';
+    syncMismatchWarning();
+    clearMismatchTimers();
+    if (el && el.mismatchBackdrop) el.mismatchBackdrop.classList.remove('show');
+    render();
+  }
+  var RESTORE_UPGRADE_WARNING_MARK = 'UmeFrame was updated';
+  function mismatchWarningText(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return '';
+    if (text.indexOf(RESTORE_UPGRADE_WARNING_MARK) !== -1) return t('mismatchRestoreWarning');
+    return t('restoreWarningPrefix').replace('{w}', text);
+  }
+  function syncMismatchWarning() {
+    if (!el || !el.mismatchRestoreWarning) return;
+    var text = mismatchWarningText(ui.mismatchRestoreWarning);
+    el.mismatchRestoreWarning.textContent = text;
+    el.mismatchRestoreWarning.hidden = !text;
+  }
+
+  /* ------------------------------------------------------------------ diagnostics export */
+  var DIAG_DOWNLOAD_URL = 'http://127.0.0.1:17872/api/diagnostics';
+  function formatBytes(n) {
+    var v = Number(n);
+    if (!isFinite(v) || v < 0) return '';
+    if (v < 1024) return v + ' B';
+    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KiB (' + v + ' B)';
+    return (v / (1024 * 1024)).toFixed(2) + ' MiB (' + v + ' B)';
+  }
+  function diagFields(data) {
+    var src = data && typeof data === 'object' ? data : {};
+    if (src.result && typeof src.result === 'object') src = src.result;
+    if (src.diagnostics && typeof src.diagnostics === 'object') src = src.diagnostics;
+    var archive = src.archive;
+    var path = src.path || src.archivePath || src.filePath || src.file ||
+      (typeof archive === 'string' ? archive : (archive && (archive.path || archive.file))) || '';
+    var bytes = src.bytes;
+    if (bytes === undefined) bytes = src.size;
+    if (bytes === undefined && archive && typeof archive === 'object') {
+      bytes = archive.bytes !== undefined ? archive.bytes : archive.size;
+    }
+    var warning = src.warning || src.warnings || (archive && archive.warning) || '';
+    if (Array.isArray(warning)) warning = warning.join('; ');
+    var downloadUrl = src.downloadUrl || src.download_url || '';
+    var downloadPath = src.downloadPath || src.download_path || '';
+    if (!downloadUrl && downloadPath) {
+      downloadUrl = /^https?:/i.test(downloadPath) ? downloadPath : (API + (downloadPath.charAt(0) === '/' ? downloadPath : '/' + downloadPath));
+    }
+    return {
+      path: String(path || ''),
+      bytes: bytes === undefined || bytes === null ? null : Number(bytes),
+      warning: String(warning || ''),
+      downloadUrl: String(downloadUrl || '')
+    };
+  }
+  function renderDiagResult(info) {
+    if (!el || !el.diagBox) return;
+    el.diagBox.hidden = false;
+    if (el.diagWarning) {
+      el.diagWarning.hidden = !info.warning;
+      el.diagWarning.textContent = info.warning || '';
+    }
+    el.diagSize.textContent = formatBytes(info.bytes);
+    el.diagPath.textContent = info.path || '-';
+    if (el.diagMorePath) el.diagMorePath.textContent = info.path || '-';
+    el.diagCmd.textContent = info.path ? ('scp steamos@<Frame-IP>:' + info.path + ' .') : '';
+    if (el.diagDownload) el.diagDownload.setAttribute('href', info.downloadUrl || DIAG_DOWNLOAD_URL);
+    if (el.diagSaved) el.diagSaved.hidden = false;
+    if (el.diagMore) el.diagMore.hidden = false;
+    if (el.diagMore) el.diagMore.open = false;
+    if (el.diagDownload) el.diagDownload.hidden = false;
+    ui.diagCopied = false;
+    ui.diagPathCopied = false;
+    if (el.diagCopyBtn) el.diagCopyBtn.textContent = t('exportDiagCopyCmd');
+    if (el.diagCopyPathBtn) el.diagCopyPathBtn.textContent = t('exportDiagCopyPath');
+  }
+  function exportDiagnostics() {
+    if (ui.diagBusy || !el) return;
+    ui.diagBusy = true;
+    if (el.diagBox) el.diagBox.hidden = true;
+    render();
+    request('POST', '/api/action', { action: 'export_diagnostics' }, function (err, data) {
+      ui.diagBusy = false;
+      if (disposed) return;
+      if (err || !data || data.ok === false) {
+        var msg = (data && data.error) || t('exportDiagFailed');
+        if (el.diagBox) el.diagBox.hidden = false;
+        if (el.diagWarning) { el.diagWarning.hidden = false; el.diagWarning.textContent = msg; }
+        if (el.diagSize) el.diagSize.textContent = '';
+        if (el.diagPath) el.diagPath.textContent = '-';
+        if (el.diagMorePath) el.diagMorePath.textContent = '-';
+        if (el.diagCmd) el.diagCmd.textContent = '';
+        if (el.diagSaved) el.diagSaved.hidden = true;
+        if (el.diagMore) el.diagMore.hidden = true;
+        if (el.diagDownload) el.diagDownload.hidden = true;
+        toast(t('exportDiagFailed'));
+        render();
+        return;
+      }
+      renderDiagResult(diagFields(data));
+      render();
+    });
+  }
+  function fallbackCopyText(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      (document.body || document.documentElement).appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      if (ta.parentNode) ta.parentNode.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+  function copyDiagCommand() {
+    if (!el || !el.diagCmd) return;
+    var text = el.diagCmd.textContent || '';
+    if (!text) return;
+    function done() {
+      ui.diagCopied = true;
+      if (el.diagCopyBtn) el.diagCopyBtn.textContent = t('exportDiagCopied');
+      if (ui.diagTimer) clearTimeout(ui.diagTimer);
+      ui.diagTimer = setTimeout(function () {
+        ui.diagCopied = false;
+        if (el && el.diagCopyBtn) el.diagCopyBtn.textContent = t('exportDiagCopyCmd');
+      }, 1600);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {
+          if (fallbackCopyText(text)) done();
+        });
+        return;
+      }
+    } catch (e) {}
+    if (fallbackCopyText(text)) done();
+  }
+  function copyDiagPath() {
+    if (!el || !el.diagPath) return;
+    var text = el.diagPath.textContent || '';
+    if (!text || text === '-') return;
+    function done() {
+      ui.diagPathCopied = true;
+      if (el.diagCopyPathBtn) el.diagCopyPathBtn.textContent = t('exportDiagCopied');
+      if (ui.diagPathTimer) clearTimeout(ui.diagPathTimer);
+      ui.diagPathTimer = setTimeout(function () {
+        ui.diagPathCopied = false;
+        if (el && el.diagCopyPathBtn) el.diagCopyPathBtn.textContent = t('exportDiagCopyPath');
+      }, 1600);
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {
+          if (fallbackCopyText(text)) done();
+        });
+        return;
+      }
+    } catch (e) {}
+    if (fallbackCopyText(text)) done();
+  }
+
   /* ------------------------------------------------------------------ uninstall progress */
   var UNINSTALL_PHASE_KEYS = {
     stopping_injector: 'uninstallPhaseStopping',
@@ -161,6 +525,7 @@
     el.uninstallActions.hidden = true;
     el.uninstallProgress.classList.add('show');
     el.uninstallProgress.classList.toggle('error', failed);
+    el.uninstallProgress.classList.toggle('done', !failed && !!p.done);
     el.uninstallProgressTitle.textContent = failed ? t('uninstallError') : t('uninstallProgressTitle');
     el.uninstallBarFill.style.width = pct + '%';
     el.uninstallBar.setAttribute('aria-valuenow', String(pct));
@@ -194,7 +559,7 @@
     if (!el || !el.uninstallProgress) return;
     el.uninstallWarning.hidden = false;
     el.uninstallActions.hidden = false;
-    el.uninstallProgress.classList.remove('show', 'error');
+    el.uninstallProgress.classList.remove('show', 'error', 'done');
     el.uninstallProgressTitle.textContent = t('uninstallProgressTitle');
     el.uninstallBarFill.style.width = '0%';
     el.uninstallBar.setAttribute('aria-valuenow', '0');
@@ -213,6 +578,8 @@
     ui.uninstallRunning = false;
     ui.uninstallPollInFlight = false;
     ui.uninstallProgress = progress;
+    /* Keep the overlay on screen showing the completed state: the daemon holds
+     * "done" for ~1.1s before it tears the injected tab down. */
     setUninstallProgressView(progress);
     if (progress && (progress.error || progress.phase === 'error')) {
       toast(t('uninstallError') + ': ' + (progress.error || progress.detail || ''));
@@ -258,27 +625,42 @@
     var hz90 = srv.umeframeHz === 90;
     var streamSusp = !!srv.streaming;  // PC stream active: Force/Permanently Enable suspended
     var installed = srv.umeInstalled !== false;
-    /* "UmeFrame is not installed" banner (created once, shown above the title block) */
+    var safe = safeModeActive();
+    var lock = updateLockActive();
+    var bm = srv.backupMissing === true;
+    var bmChoice = backupMissingChoice();
+    var bmContinue = bm && bmChoice === 'continue' && installed;
+    el.gearBtn.classList.toggle('needs-backup', safe);
+    /* Main-page yellow bar only for patch-mismatch safe mode; backup-missing hints live in Settings. */
+    if (el.safeBar) el.safeBar.classList.toggle('show', safe && srv.safeModeReason !== 'backupMissing');
+    if (el.safeBarText) el.safeBarText.textContent = t('safeModeBanner');
+    if (el.backupMissingBar) {
+      var showBmBar = installed && bm && !lock;
+      el.backupMissingBar.classList.toggle('show', showBmBar);
+      if (el.backupMissingBarText) el.backupMissingBarText.textContent = bmContinue ? t('backupMissingBannerContinue') : t('backupMissingBannerSafe');
+    }
+    if (el.updateLockHint) el.updateLockHint.classList.toggle('show', lock);
+    /* "UmeFrame not detected" red banner (created once, shown above the title block) */
     var noUme = shadow.getElementById('noUmeWarning');
     if (!noUme) {
       noUme = document.createElement('div');
       noUme.id = 'noUmeWarning';
-      noUme.className = 'no-backup-warning';
+      noUme.className = 'ume-missing-banner';
       noUme.style.display = 'none';
       if (el.noBackupWarning.parentNode) el.noBackupWarning.parentNode.insertBefore(noUme, el.noBackupWarning);
     }
     noUme.style.display = installed ? 'none' : '';
-    noUme.textContent = installed ? '' : t('notInstalled');
-    el.applyBtn.disabled = !installed;
+    noUme.textContent = installed ? '' : t('umeNotFoundBanner');
+    el.applyBtn.disabled = !installed || safe || lock;
     el.applyBtn.classList.toggle('needs-backup', !srv.modifiedApplied);
-    el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed);
-    el.masterSwitch.disabled = !can || hz90;
+    el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed || bm);
+    el.masterSwitch.disabled = !can || hz90 || safe || lock;
     el.masterSwitch.classList.toggle('on', !!srv.master);
     el.masterSwitch.setAttribute('aria-checked', String(!!srv.master));
 
     var perHand = !!srv.perHand;
-    el.permLeft.disabled = !can || !perHand || hz90;
-    el.permRight.disabled = !can || !perHand || hz90;
+    el.permLeft.disabled = !can || !perHand || hz90 || safe || lock;
+    el.permRight.disabled = !can || !perHand || hz90 || safe || lock;
     el.permLeft.classList.toggle('on', !!srv.permanentOffLeft);
     el.permRight.classList.toggle('on', !!srv.permanentOffRight);
     el.permLeft.setAttribute('aria-checked', String(!!srv.permanentOffLeft));
@@ -288,8 +670,8 @@
     el.permOnRight.classList.toggle('on', !!srv.permanentEnableRight);
     el.permOnLeft.classList.toggle('armed', ui.armedEnableSide === 'left');
     el.permOnRight.classList.toggle('armed', ui.armedEnableSide === 'right');
-    el.permOnLeft.disabled = !can || !perHand || !srv.master || hz90 || streamSusp;
-    el.permOnRight.disabled = !can || !perHand || !srv.master || hz90 || streamSusp;
+    el.permOnLeft.disabled = !can || !perHand || !srv.master || hz90 || streamSusp || safe || lock;
+    el.permOnRight.disabled = !can || !perHand || !srv.master || hz90 || streamSusp || safe || lock;
     el.permOnLeft.setAttribute('aria-checked', String(!!srv.permanentEnableLeft));
     el.permOnRight.setAttribute('aria-checked', String(!!srv.permanentEnableRight));
 
@@ -306,7 +688,7 @@
       var side = btn.getAttribute('data-force');
       var act = shielding && srv.force && srv.force.mode === side;
       btn.classList.toggle('active', act);
-      var blocked = !can || !srv.master || shielding || hz90 || streamSusp ||
+      var blocked = !can || !srv.master || shielding || hz90 || streamSusp || safe || lock ||
         (side === 'left' && (srv.permanentOffLeft || !perHand)) ||
         (side === 'right' && (srv.permanentOffRight || !perHand)) ||
         (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight));
@@ -342,20 +724,22 @@
       it.classList.toggle('on', on);
       it.setAttribute('aria-selected', String(on));
     });
-    el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang;
+    el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang || safe || lock;
     el.languageSyncBtn.classList.toggle('ready', can && srv.lang !== srv.umeLang && !srv.syncingLang);
-    el.applyBtn.style.display = srv.modifiedApplied ? 'none' : '';
+    el.applyBtn.style.display = (!srv.modifiedApplied || bmContinue) ? '' : 'none';
+    if (el.baselineNote) el.baselineNote.classList.toggle('show', bmContinue);
     el.backupWarning.classList.toggle('hidden', !!srv.modifiedApplied);
-    el.restoreBtn.disabled = !can;
+    el.restoreBtn.disabled = !can || lock || bm;
+    el.restoreBtn.title = bm ? t('backupMissingRestoreTitle') : '';
     el.updateBtn.disabled = !can;
-    el.uninstallBtn.disabled = !srv.backupExists || ui.uninstallRunning;
-    el.cooldownRange.disabled = !can || hz90;
-    el.cooldownInput.disabled = !can || hz90;
-    if (el.cooldownUp) el.cooldownUp.disabled = !can || hz90;
-    if (el.cooldownDown) el.cooldownDown.disabled = !can || hz90;
-    el.protectionSwitch.disabled = !can;
+    el.uninstallBtn.disabled = ui.uninstallRunning || lock || (!srv.backupExists && !bm && installed);
+    el.cooldownRange.disabled = !can || hz90 || safe || lock;
+    el.cooldownInput.disabled = !can || hz90 || safe || lock;
+    if (el.cooldownUp) el.cooldownUp.disabled = !can || hz90 || safe || lock;
+    if (el.cooldownDown) el.cooldownDown.disabled = !can || hz90 || safe || lock;
+    el.protectionSwitch.disabled = !can || safe || lock;
     if (el.findBoostSwitch) {
-      el.findBoostSwitch.disabled = !can;
+      el.findBoostSwitch.disabled = !can || safe || lock;
       var fbOn = srv.findBoost === true;
       el.findBoostSwitch.classList.toggle('on', fbOn);
       el.findBoostSwitch.setAttribute('aria-checked', String(fbOn));
@@ -369,7 +753,7 @@
     el.protectionSwitch.setAttribute('aria-checked', String(!srv.protectionDisabled));
     el.protectionStatus.textContent = srv.protectionDisabled ? t('protectionOff') : t('protectionOn');
     if (el.updateChannelLabel) el.updateChannelLabel.textContent = srv.updateChannel === 'beta' ? t('channelBeta') : t('channelStable');
-    if (el.updateChannelBtn) el.updateChannelBtn.disabled = !installed;
+    if (el.updateChannelBtn) el.updateChannelBtn.disabled = !installed || lock;
     Array.prototype.slice.call(el.updateChannelList ? el.updateChannelList.querySelectorAll('.fht-dd-item') : []).forEach(function (it) {
       var on = it.getAttribute('data-channel') === (srv.updateChannel || 'stable');
       it.classList.toggle('on', on);
@@ -384,24 +768,18 @@
     if (ui.uninstallProgress && (ui.uninstallProgress.error || ui.uninstallProgress.phase === 'error')) {
       el.uninstallProgressTitle.textContent = t('uninstallError');
     }
-
-    /* per-hand capability note */
-    var note = shadow.getElementById('perHandNote');
-    if (!perHand) {
-      if (!note) {
-        note = document.createElement('div');
-        note.id = 'perHandNote';
-        note.className = 'perhand-note';
-        var scroll = shadow.getElementById('scrollArea');
-        if (scroll) scroll.appendChild(note);
-      }
-      note.textContent = t('perHandUnavailable');
-    } else if (note && note.parentNode) {
-      note.parentNode.removeChild(note);
+    if (el.exportDiagBtn) {
+      el.exportDiagBtn.disabled = !!ui.diagBusy;
+      el.exportDiagBtn.textContent = ui.diagBusy ? t('exportLogsBusy') : t('exportLogs');
     }
+    if (el.diagCopyBtn) el.diagCopyBtn.textContent = ui.diagCopied ? t('exportDiagCopied') : t('exportDiagCopyCmd');
+    if (el.diagCopyPathBtn) el.diagCopyPathBtn.textContent = ui.diagPathCopied ? t('exportDiagCopied') : t('exportDiagCopyPath');
+    syncMismatchWarning();
+    syncBackupMissingModal();
 
     if (active && shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
     else if ((!shielding || !active) && ui.tickTimer) stopTick();
+    syncMismatchModal();
   }
 
   function updateCountdown() {
@@ -427,6 +805,7 @@
   }
   function resetArmed() { ui.armedEnableSide = null; }
   function forceBlockedReason(side) {
+    if (safeModeActive() || updateLockActive()) return true;
     if (!requireApplied()) return true;
     if (srv && srv.umeframeHz === 90) return true;
     if (srv && srv.streaming) return true;
@@ -434,7 +813,7 @@
     if (side === 'left' && srv.permanentOffLeft) { toast(t('sideDisabled')); return true; }
     if (side === 'right' && srv.permanentOffRight) { toast(t('sideDisabled')); return true; }
     if (side === 'both' && (srv.permanentOffLeft || srv.permanentOffRight)) { toast(t('sideDisabled')); return true; }
-    if (side !== 'both' && !srv.perHand) { toast(t('perHandUnavailable')); return true; }
+    if (side !== 'both' && !srv.perHand) return true;
     if (remaining() > 0) return true;
     return false;
   }
@@ -460,6 +839,8 @@
       '.panel-head{padding:22px 26px 8px}' +
       '.title{font-size:34px}' +
       '.subtitle{font-size:18px;margin-top:6px}' +
+      '.safe-bar{margin:0 26px 8px;font-size:14px;padding:10px 12px}' +
+      '.lock-hint{margin:0 26px 8px;font-size:13px}' +
       '.scroll{padding:8px 26px 96px}' +
       '.row-label{font-size:20px}' +
       '.section{font-size:20px;margin:20px 0 8px}' +
@@ -467,7 +848,6 @@
       '.force-row-second{margin-top:18px}' +
       '.note{font-size:14px}' +
       '.no-backup-warning{font-size:14px}' +
-      '.perhand-note{margin:8px 0 0;color:#ffb35c;font-size:14px;line-height:1.5}' +
       '.toast{position:absolute;bottom:24px}' +
       /* The host is a transformed (scaled) box, so position:fixed children are
        * laid out against the host, not against the real viewport. Size the
@@ -526,6 +906,15 @@
       damagedBackdrop: $('damagedBackdrop'), damagedClose: $('damagedClose'), damagedOk: $('damagedOk'),
       residualBackdrop: $('residualBackdrop'), residualClose: $('residualClose'), residualCancel: $('residualCancel'), residualConfirm: $('residualConfirm'),
       versionBackdrop: $('versionBackdrop'), versionClose: $('versionClose'), versionCancel: $('versionCancel'), versionConfirm: $('versionConfirm'), ignoreVersionCheck: $('ignoreVersionCheck'), closedOverlay: $('closedOverlay'),
+      safeBar: $('safeBar'), safeBarText: $('safeBarText'), backupMissingBar: $('backupMissingBar'), backupMissingBarText: $('backupMissingBarText'), updateLockHint: $('updateLockHint'),
+      backupMissingBackdrop: $('backupMissingBackdrop'), backupMissingNo: $('backupMissingNo'), backupMissingYes: $('backupMissingYes'), backupMissingNeverBtn: $('backupMissingNeverBtn'),
+      baselineNote: $('baselineNote'),
+      mismatchBackdrop: $('mismatchBackdrop'), mismatchMain: $('mismatchMain'), mismatchProgress: $('mismatchProgress'), mismatchDone: $('mismatchDone'),
+      mismatchRestoreBtn: $('mismatchRestoreBtn'), mismatchDeferBtn: $('mismatchDeferBtn'), mismatchDoneBtn: $('mismatchDoneBtn'),
+      mismatchBar: $('mismatchBar'), mismatchBarFill: $('mismatchBarFill'), mismatchRestoreWarning: $('mismatchRestoreWarning'),
+      exportDiagBtn: $('exportDiagBtn'), diagBox: $('diagBox'), diagWarning: $('diagWarning'), diagSize: $('diagSize'),
+      diagSaved: $('diagSaved'), diagPath: $('diagPath'), diagMorePath: $('diagMorePath'), diagCmd: $('diagCmd'),
+      diagDownload: $('diagDownload'), diagMore: $('diagMore'), diagCopyBtn: $('diagCopyBtn'), diagCopyPathBtn: $('diagCopyPathBtn'),
       updateStatus: $('updateStatus'), versionNote: $('versionNote'), backupPathNote: $('backupPathNote'),
       languageDD: $('languageDD'), languageBtn: $('languageBtn'), languageLabel: $('languageLabel'), languageList: $('languageList'),
       updateChannelDD: $('updateChannelDD'), updateChannelBtn: $('updateChannelBtn'), updateChannelLabel: $('updateChannelLabel'), updateChannelList: $('updateChannelList')
@@ -538,6 +927,7 @@
   /* ------------------------------------------------------------------ events (bound once) */
   function bindEvents() {
     el.masterSwitch.addEventListener('click', function () {
+      if (safeModeActive() || updateLockActive()) return;
       if (srv && srv.umeframeHz === 90) return;
       if (!requireApplied()) return;
       resetArmed(); ui.bothPresses = 0;
@@ -563,9 +953,10 @@
     });
 
     function togglePermanentOff(side) {
+      if (safeModeActive() || updateLockActive()) return;
       if (srv && srv.umeframeHz === 90) return;
       if (!requireApplied()) return;
-      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      if (!srv.perHand) return;
       resetArmed(); ui.bothPresses = 0;
       act('set_perm_off', { side: side, on: side === 'left' ? !srv.permanentOffLeft : !srv.permanentOffRight });
     }
@@ -573,10 +964,11 @@
     el.permRight.addEventListener('click', function () { togglePermanentOff('right'); });
 
     function togglePermanentEnable(side) {
+      if (safeModeActive() || updateLockActive()) return;
       if (srv && srv.umeframeHz === 90) return;
       if (srv && srv.streaming) return;
       if (!requireApplied()) return;
-      if (!srv.perHand) { toast(t('perHandUnavailable')); return; }
+      if (!srv.perHand) return;
       if (!srv.master) return;
       ui.bothPresses = 0;
       var isOn = side === 'left' ? srv.permanentEnableLeft : srv.permanentEnableRight;
@@ -590,6 +982,7 @@
     }
     el.permOnLeft.addEventListener('click', function () { togglePermanentEnable('left'); });
     if (el.cooldownRow) el.cooldownRow.addEventListener('click', function () {
+      if (safeModeActive() || updateLockActive()) return;
       if (remaining() <= 0 || !srv || !srv.force) return;
       act('cancel_force', {});
     });
@@ -630,6 +1023,7 @@
       act('set_lang', { lang: next });
     });
     el.languageSyncBtn.addEventListener('click', function () {
+      if (safeModeActive() || updateLockActive()) return;
       if (!requireApplied()) return;
       if (srv.lang === srv.umeLang) return;
       resetArmed();
@@ -637,21 +1031,26 @@
     });
 
     el.applyBtn.addEventListener('click', function () {
+      if (safeModeActive() || updateLockActive()) return;
       if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return; }
-      if (!srv || srv.modifiedApplied) return;
+      var bmReapply = !!(srv && srv.backupMissing === true && srv.backupMissingChoice === 'continue');
+      if (!srv || (srv.modifiedApplied && !bmReapply)) return;
       act('backup_apply', null, function (err, data) {
         if (data && data.ok) toast(data.hadBackup ? t('applyBackupOverwrite') : t('applyBackupDone'));
       });
     });
 
     el.restoreBtn.addEventListener('click', function () {
+      if (updateLockActive()) return;
       if (!srv || !srv.modifiedApplied) return;
+      if (srv.backupMissing === true) return;
       el.restoreBackdrop.classList.add('show');
     });
     el.restoreClose.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
     el.restoreCancel.addEventListener('click', function () { el.restoreBackdrop.classList.remove('show'); });
     el.restoreBackdrop.addEventListener('click', function (e) { if (e.target === el.restoreBackdrop) el.restoreBackdrop.classList.remove('show'); });
     el.restoreConfirm.addEventListener('click', function () {
+      if (updateLockActive()) return;
       el.restoreBackdrop.classList.remove('show');
       act('restore', null, function (err, data) {
         if (!err && data && data.ok) toast(data.warning || t('restoreDone'));
@@ -660,10 +1059,12 @@
     });
 
     if (el.updateChannelBtn) el.updateChannelBtn.addEventListener('click', function (e) {
+      if (updateLockActive()) return;
       e.preventDefault(); e.stopPropagation();
       toggleDD(el.updateChannelDD, el.updateChannelBtn);
     });
     if (el.updateChannelList) el.updateChannelList.addEventListener('click', function (e) {
+      if (updateLockActive()) return;
       var it = e.target && e.target.closest ? e.target.closest('[data-channel]') : null;
       if (!it) return;
       e.preventDefault(); e.stopPropagation();
@@ -702,7 +1103,8 @@
       });
     });
     el.uninstallBtn.addEventListener('click', function () {
-      if (!srv || !srv.backupExists || ui.uninstallRunning) return;
+      if (!srv || ui.uninstallRunning || updateLockActive()) return;
+      if (!srv.backupExists && !srv.backupMissing && srv.umeInstalled !== false) return;
       resetUninstallModal();
       el.uninstallBackdrop.classList.add('show');
     });
@@ -716,7 +1118,7 @@
     el.uninstallBackdrop.addEventListener('click', function (e) { if (e.target === el.uninstallBackdrop) closeUninstall(); });
     if (el.uninstallDismiss) el.uninstallDismiss.addEventListener('click', closeUninstall);
     el.uninstallConfirm.addEventListener('click', function () {
-      if (ui.uninstallRunning) return;
+      if (ui.uninstallRunning || updateLockActive()) return;
       el.settingsBackdrop.classList.remove('show');
       ui.uninstallRunning = true;
       ui.uninstallPollInFlight = false;
@@ -742,6 +1144,7 @@
     });
 
     function stepCooldown(delta) {
+      if (safeModeActive() || updateLockActive()) return;
       if (!srv || !canModify() || srv.umeframeHz === 90) return;
       var v = Number(el.cooldownInput.value);
       if (!Number.isFinite(v)) v = Math.round((srv.cooldownMs || 0) / 1000);
@@ -757,11 +1160,13 @@
       el.cooldownInput.value = String(v);
     });
     el.cooldownRange.addEventListener('change', function (e) {
+      if (safeModeActive() || updateLockActive()) return;
       if (srv && srv.umeframeHz === 90) return;
       var v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
       act('set_cooldown', { sec: v });
     });
     el.cooldownInput.addEventListener('change', function (e) {
+      if (safeModeActive() || updateLockActive()) { render(); return; }
       if (srv && srv.umeframeHz === 90) { render(); return; }
       var v = Number(e.target.value);
       if (!Number.isFinite(v)) v = 5;
@@ -790,11 +1195,11 @@
       }, 1000);
     }
     if (el.findBoostSwitch) el.findBoostSwitch.addEventListener('click', function () {
-      if (!srv || !canModify()) return;
+      if (!srv || !canModify() || safeModeActive() || updateLockActive()) return;
       act('set_find_boost', { on: srv.findBoost !== true });
     });
     el.protectionSwitch.addEventListener('click', function () {
-      if (!srv || !canModify()) return;
+      if (!srv || !canModify() || safeModeActive() || updateLockActive()) return;
       if (srv.protectionDisabled) {
         act('set_protection', { disabled: false }, function () { toast(t('protectionEnabledToast')); });
       } else {
@@ -825,6 +1230,7 @@
     el.residualCancel.addEventListener('click', cancelResidual);
     el.residualBackdrop.addEventListener('click', function (e) { if (e.target === el.residualBackdrop) cancelResidual(); });
     el.residualConfirm.addEventListener('click', function () {
+      if (updateLockActive()) return;
       closeResidual();
       act('restore_residual', null, function (err, data) {
         if (!err && data && data.ok) {
@@ -854,6 +1260,18 @@
     el.ignoreVersionCheck.addEventListener('change', function (e) {
       act('set_ignore_version_warning', { value: !!e.target.checked });
     });
+    if (el.mismatchRestoreBtn) el.mismatchRestoreBtn.addEventListener('click', startMismatchRestore);
+    if (el.mismatchDeferBtn) el.mismatchDeferBtn.addEventListener('click', deferMismatch);
+    if (el.mismatchDoneBtn) el.mismatchDoneBtn.addEventListener('click', dismissMismatchNotice);
+    if (el.backupMissingNo) el.backupMissingNo.addEventListener('click', function () { answerBackupMissing('safe'); });
+    if (el.backupMissingYes) el.backupMissingYes.addEventListener('click', function () { answerBackupMissing('continue'); });
+    if (el.backupMissingNeverBtn) el.backupMissingNeverBtn.addEventListener('click', function () {
+      ui.backupNeverShow = !ui.backupNeverShow;
+      syncBackupMissingModal();
+    });
+    if (el.exportDiagBtn) el.exportDiagBtn.addEventListener('click', exportDiagnostics);
+    if (el.diagCopyBtn) el.diagCopyBtn.addEventListener('click', copyDiagCommand);
+    if (el.diagCopyPathBtn) el.diagCopyPathBtn.addEventListener('click', copyDiagPath);
   }
 
   /* ------------------------------------------------------------------ boot */
@@ -867,13 +1285,15 @@
       if (srv.popupBothOff) el.bothOffBackdrop.classList.add('show');
       act('ack_popups');
       var versionOk = srv.compatible !== false;
-      if (srv.residual) { el.residualBackdrop.classList.add('show'); }
+      var mismatchPending = mismatchDialogPending();
+      if (mismatchPending) { syncMismatchModal(); }
+      else if (srv.residual) { el.residualBackdrop.classList.add('show'); }
       else if (srv.damaged) { el.damagedBackdrop.classList.add('show'); }
       else if (!versionOk && !srv.ignoreVersionWarning) {
         el.ignoreVersionCheck.checked = false;
         el.versionBackdrop.classList.add('show');
         ui.firstRunPending = true;
-      } else if (!srv.hasOpened && !srv.backupExists && srv.umeInstalled !== false) {
+      } else if (!srv.hasOpened && !srv.backupExists && srv.umeInstalled !== false && !srv.backupMissing) {
         el.settingsBackdrop.classList.add('show');
       }
       if (!srv.hasOpened) act('opened');
@@ -929,11 +1349,82 @@
     return { wrapperCls: wrapperCls, activeExtra: activeExtra, tabExtra: tabExtra };
   }
 
-  function stockTabSelected(p) {
-    var tabs = Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]'));
+  /* Stock GamepadUI tabs and the tablist belong to React. Never write attributes, classes or
+   * style onto stock tabs/tablist: visual deselection is CSS-only via a structural :has()
+   * rule in a light-DOM <style>, our own DOM writes are flushed from the observer, and
+   * native-tab switches are confirmed across two syncs so transient React renders cannot
+   * bounce our view. */
+  var LIGHT_STYLE_ID = 'fht-qam-light-style';
+  var LIGHT_STYLE_CSS = '#QuickAccess-Menu [role="tablist"]:has(#' + TAB_ID + '[aria-selected="true"]) [role="tab"][aria-selected="true"]:not(#' + TAB_ID + '){opacity:.68 !important;filter:grayscale(.35) !important;}';
+  var ownMutationDepth = 0;
+  var observedTarget = null;
+  var baselineStockSel = '';
+  var pendingStockSel = '', pendingStockHits = 0, pendingStockFirstAt = 0, stockSwitchTimer = null;
+
+  function guardOwnMutations(fn) {
+    if (ownMutationDepth === 0 && observer) {
+      try { var pre = observer.takeRecords(); if (pre && pre.length) scheduleSync(); } catch (e) {}
+    }
+    ownMutationDepth += 1;
+    try { return fn(); }
+    finally {
+      ownMutationDepth -= 1;
+      if (ownMutationDepth === 0 && observer) { try { observer.takeRecords(); } catch (e) {} }
+    }
+  }
+  function ensureLightStyle() {
+    var st = document.getElementById(LIGHT_STYLE_ID);
+    if (!st) {
+      st = document.createElement('style');
+      st.id = LIGHT_STYLE_ID;
+      st.setAttribute('data-fht-qam', 'style');
+      (document.head || document.documentElement).appendChild(st);
+    }
+    if (st.textContent !== LIGHT_STYLE_CSS) st.textContent = LIGHT_STYLE_CSS;
+  }
+  function removeLightStyle() {
+    var st = document.getElementById(LIGHT_STYLE_ID);
+    if (st && st.parentNode) st.parentNode.removeChild(st);
+  }
+  function stockSelectedKey(p) {
+    if (!p || !p.tablist) return '';
+    var tabs = p.tablist.querySelectorAll('[role="tab"]');
     for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].id === TAB_ID) continue;
-      if (tabs[i].getAttribute('aria-selected') === 'true') return true;
+      var tab = tabs[i];
+      if (tab.id === TAB_ID) continue;
+      if (tab.getAttribute('aria-selected') === 'true') {
+        return tab.id || tab.getAttribute('aria-label') || ('idx:' + i);
+      }
+    }
+    return '';
+  }
+  function resetStockSelectionWatch(p) {
+    baselineStockSel = p ? stockSelectedKey(p) : '';
+    pendingStockSel = '';
+    pendingStockHits = 0;
+    pendingStockFirstAt = 0;
+    if (stockSwitchTimer) { clearTimeout(stockSwitchTimer); stockSwitchTimer = null; }
+  }
+  function stockTabStableSwitch(p) {
+    var key = stockSelectedKey(p);
+    if (!key || key === baselineStockSel) {
+      pendingStockSel = ''; pendingStockHits = 0; pendingStockFirstAt = 0;
+      return false;
+    }
+    var t = Date.now();
+    if (key !== pendingStockSel) {
+      pendingStockSel = key; pendingStockHits = 1; pendingStockFirstAt = t;
+      if (stockSwitchTimer) clearTimeout(stockSwitchTimer);
+      stockSwitchTimer = setTimeout(function () {
+        stockSwitchTimer = null;
+        if (!disposed) { try { sync(); } catch (e) {} }
+      }, 170);
+      return false;
+    }
+    pendingStockHits += 1;
+    if (pendingStockHits >= 2 && (t - pendingStockFirstAt) >= 140) {
+      pendingStockSel = ''; pendingStockHits = 0; pendingStockFirstAt = 0;
+      return true;
     }
     return false;
   }
@@ -1011,28 +1502,25 @@
 
   function showMine(p) {
     if (!wrapperEl || !shadow) initPanelDom();
-    p.wrappers.forEach(function (w) {
-      if (w === wrapperEl) return;
-      if (w.style.display !== 'none') w.style.display = 'none';
-    });
-    if (wrapperEl) {
-      wrapperEl.style.display = 'flex';
-      var cls = classList(wrapperEl).filter(function (c) { return c !== 'fht-qam-panel-wrap'; });
-      if (tpl && tpl.activeExtra) tpl.activeExtra.split(' ').forEach(function (c) { if (c && cls.indexOf(c) < 0) cls.push(c); });
-      wrapperEl.className = cls.join(' ');
-    }
-    if (tabEl) {
-      tabEl.setAttribute('aria-selected', 'true');
-      var tcls = classList(tabEl);
-      if (tpl && tpl.tabExtra) tpl.tabExtra.split(' ').forEach(function (c) { if (c && tcls.indexOf(c) < 0) tcls.push(c); });
-      tabEl.className = tcls.join(' ');
-    }
-    /* unselect the stock tabs visually */
-    Array.prototype.slice.call(p.tablist.querySelectorAll('[role="tab"]')).forEach(function (tb) {
-      if (tb === tabEl) return;
-      tb.setAttribute('aria-selected', 'false');
-      if (tpl && tpl.tabExtra) {
-        tb.className = classList(tb).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+    guardOwnMutations(function () {
+      ensureLightStyle();
+      p.wrappers.forEach(function (w) {
+        if (w === wrapperEl) return;
+        if (w.style.display === 'none') return;
+        rememberHiddenWrapper(w);
+        w.style.display = 'none';
+      });
+      if (wrapperEl) {
+        wrapperEl.style.display = 'flex';
+        var cls = classList(wrapperEl).filter(function (c) { return c !== 'fht-qam-panel-wrap'; });
+        if (tpl && tpl.activeExtra) tpl.activeExtra.split(' ').forEach(function (c) { if (c && cls.indexOf(c) < 0) cls.push(c); });
+        wrapperEl.className = cls.join(' ');
+      }
+      if (tabEl) {
+        tabEl.setAttribute('aria-selected', 'true');
+        var tcls = classList(tabEl);
+        if (tpl && tpl.tabExtra) tpl.tabExtra.split(' ').forEach(function (c) { if (c && tcls.indexOf(c) < 0) tcls.push(c); });
+        tabEl.className = tcls.join(' ');
       }
     });
     applyScale();
@@ -1073,8 +1561,10 @@
     ui.riskClicks = 0; ui.riskRemaining = 3;
     if (!el) return;
     ['settingsBackdrop', 'restoreBackdrop', 'uninstallBackdrop', 'riskBackdrop', 'bothOffBackdrop',
-     'residualBackdrop', 'damagedBackdrop', 'versionBackdrop'].forEach(function (k) {
+     'residualBackdrop', 'damagedBackdrop', 'versionBackdrop', 'mismatchBackdrop', 'backupMissingBackdrop'].forEach(function (k) {
       if (k === 'uninstallBackdrop' && ui.uninstallRunning) return;
+      if (k === 'mismatchBackdrop' && (ui.mismatchBusy || ui.mismatchNoticePending)) return;
+      if (k === 'backupMissingBackdrop' && ui.backupChoiceBusy) return;
       if (el[k]) el[k].classList.remove('show');
     });
   }
@@ -1092,37 +1582,44 @@
       el.ignoreVersionCheck.checked = false;
       el.versionBackdrop.classList.add('show');
     }
+    syncMismatchModal();
+    syncBackupMissingModal();
   }
 
   function hideMine(p) {
     active = false;
     stopTick();
     closeTransientModals();
-    if (p) {
-      p.wrappers.forEach(function (w) {
-        if (w !== wrapperEl && w.style.display === 'none') w.style.display = '';
-      });
-    }
-    if (wrapperEl) {
-      wrapperEl.style.display = 'none';
-      wrapperEl.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
-    }
-    if (tabEl) {
-      tabEl.setAttribute('aria-selected', 'false');
-      if (tpl && tpl.tabExtra) {
-        tabEl.className = classList(tabEl).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+    pendingStockSel = ''; pendingStockHits = 0; pendingStockFirstAt = 0;
+    if (stockSwitchTimer) { clearTimeout(stockSwitchTimer); stockSwitchTimer = null; }
+    guardOwnMutations(function () {
+      restoreStockWrappers();
+      if (wrapperEl) {
+        wrapperEl.style.display = 'none';
+        wrapperEl.className = 'fht-qam-panel-wrap ' + (tpl ? tpl.wrapperCls : '');
       }
-    }
+      if (tabEl) {
+        tabEl.setAttribute('aria-selected', 'false');
+        if (tpl && tpl.tabExtra) {
+          tabEl.className = classList(tabEl).filter(function (c) { return tpl.tabExtra.split(' ').indexOf(c) < 0; }).join(' ');
+        }
+      }
+    });
   }
 
   function activate(on) {
+    if (disposed) return;
     var p = qamParts();
     if (!p) return;
-    if (!tpl) tpl = grabTpl(p);
-    if (!document.getElementById(TAB_ID)) buildTab(p);
-    if (!document.getElementById(PANEL_ID)) buildPanel(p);
+    guardOwnMutations(function () {
+      if (!tpl) tpl = grabTpl(p);
+      if (!document.getElementById(TAB_ID) || !tabEl || !tabEl.isConnected) buildTab(p);
+      if (!document.getElementById(PANEL_ID) || !wrapperEl || !wrapperEl.isConnected) buildPanel(p);
+    });
+    var wasActive = active;
     active = !!on;
     if (on) {
+      if (!wasActive) resetStockSelectionWatch(p);
       showMine(p);
       refresh();
     } else {
@@ -1131,24 +1628,47 @@
   }
 
   /* ------------------------------------------------------------------ sync loop */
-  var observer = null, scheduled = false, syncTimer = null, syncDebounce = null;
+  var observer = null, scheduled = false, syncTimer = null, syncDebounce = null, syncCount = 0;
   function onResize() { try { if (active) applyScale(); } catch (e) {} }
 
+  function onMutations(records) {
+    if (ownMutationDepth) return;
+    if (!records || !records.length) return;
+    scheduleSync();
+  }
+  function ensureObserver() {
+    if (disposed) return;
+    var target = document.getElementById('QuickAccess-Menu') || document.body || document.documentElement;
+    if (!target) return;
+    if (!observer) observer = new MutationObserver(onMutations);
+    if (target === observedTarget) return;
+    try { observer.disconnect(); } catch (e) {}
+    observedTarget = target;
+    try { observer.observe(target, { childList: true, subtree: true }); } catch (e) {}
+  }
+
   function sync() {
+    if (disposed) return;
+    syncCount += 1;
+    ensureObserver();
     var p = qamParts();
     if (!p) {
       if (wrapperEl && !wrapperEl.isConnected) { wrapperEl = null; closeTransientModals(); }
       if (tabEl && !tabEl.isConnected) tabEl = null;
       return;
     }
-    if (!tpl) tpl = grabTpl(p);
-    if (!document.getElementById(TAB_ID) || !tabEl || !tabEl.isConnected) buildTab(p);
-    if (!document.getElementById(PANEL_ID) || !wrapperEl || !wrapperEl.isConnected) buildPanel(p);
+    guardOwnMutations(function () {
+      if (!tpl) tpl = grabTpl(p);
+      if (!document.getElementById(TAB_ID) || !tabEl || !tabEl.isConnected) buildTab(p);
+      if (!document.getElementById(PANEL_ID) || !wrapperEl || !wrapperEl.isConnected) buildPanel(p);
+    });
     if (!active) {
-      if (wrapperEl && wrapperEl.style.display !== 'none') wrapperEl.style.display = 'none';
+      guardOwnMutations(function () {
+        if (wrapperEl && wrapperEl.style.display !== 'none') wrapperEl.style.display = 'none';
+      });
       return;
     }
-    if (stockTabSelected(p)) { /* user clicked a native tab */
+    if (stockTabStableSwitch(p)) { /* user switched to a native tab (confirmed across two syncs) */
       hideMine(p);
       return;
     }
@@ -1181,44 +1701,131 @@
 
   function startObserver() {
     if (observer) return;
-    observer = new MutationObserver(scheduleSync);
-    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    ensureObserver();
     document.addEventListener('click', onTablistClick, true);
     window.addEventListener('resize', onResize);
     syncTimer = setInterval(function () { try { sync(); } catch (e) {} }, 1500);
   }
 
   function ensure() {
+    if (disposed) return;
     try { sync(); } catch (e) {}
+  }
+
+  /* ------------------------------------------------------------------ heartbeat / teardown */
+  /* The daemon may vanish without a CDP teardown (kill -9, crashed service,
+   * uninstall that could not reach CDP). Probe /health regardless of whether
+   * the panel is active and remove the injected UI after 3 consecutive misses. */
+  function stopHeartbeat() {
+    if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
+    if (hbCtrl) { try { hbCtrl.abort(); } catch (e) {} hbCtrl = null; }
+    hbInFlight = false;
+    hbFails = 0;
+  }
+
+  function probeHealth() {
+    if (disposed || hbInFlight) return;
+    hbInFlight = true;
+    var settled = false;
+    var ctrl = null;
+    var timer = null;
+    function settle(ok) {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      hbInFlight = false;
+      if (ctrl && hbCtrl === ctrl) hbCtrl = null;
+      if (disposed) return;
+      if (ok) { hbFails = 0; return; }
+      hbFails += 1;
+      if (hbFails >= HEARTBEAT_MAX_FAILS) {
+        hbFails = 0;
+        teardown();
+      }
+    }
+    try {
+      var opts = { method: 'GET', cache: 'no-store' };
+      if (typeof AbortController !== 'undefined') {
+        ctrl = new AbortController();
+        hbCtrl = ctrl;
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} settle(false); }, HEARTBEAT_TIMEOUT_MS);
+      }
+      fetch(API + '/health', opts)
+        .then(function (r) {
+          if (!r || !r.ok) throw new Error('health ' + (r ? r.status : 'failed'));
+          return r.json();
+        })
+        .then(function (data) { settle(!!data && data.ok !== false); })
+        .catch(function () { settle(false); });
+    } catch (e) {
+      settle(false);
+    }
+  }
+
+  function startHeartbeat() {
+    if (hbTimer || disposed) return;
+    hbTimer = setInterval(probeHealth, HEARTBEAT_MS);
+    probeHealth();
+  }
+
+  function teardown() {
+    if (tornDown) return;
+    tornDown = true;
+    disposed = true;
+    try { stopHeartbeat(); } catch (e) {}
+    try { stopTick(); } catch (e) {}
+    active = false;
+    if (ui.pollTimer) { clearInterval(ui.pollTimer); ui.pollTimer = null; }
+    if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
+    if (ui.bootTimer) { clearTimeout(ui.bootTimer); ui.bootTimer = null; }
+    if (ui.uninstallPollTimer) { clearInterval(ui.uninstallPollTimer); ui.uninstallPollTimer = null; }
+    clearMismatchTimers();
+    if (ui.diagTimer) { clearTimeout(ui.diagTimer); ui.diagTimer = null; }
+    if (ui.diagPathTimer) { clearTimeout(ui.diagPathTimer); ui.diagPathTimer = null; }
+    ui.uninstallRunning = false;
+    ui.uninstallPollInFlight = false;
+    ui.mismatchBusy = false;
+    ui.mismatchNoticePending = false;
+    ui.diagBusy = false;
+    if (syncDebounce) { clearTimeout(syncDebounce); syncDebounce = null; }
+    if (stockSwitchTimer) { clearTimeout(stockSwitchTimer); stockSwitchTimer = null; }
+    scheduled = false;
+    if (el && el.toast && el.toast._tid) { clearTimeout(el.toast._tid); el.toast._tid = null; }
+    if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
+    observedTarget = null;
+    ownMutationDepth = 0;
+    pendingStockSel = ''; pendingStockHits = 0; pendingStockFirstAt = 0;
+    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+    try { document.removeEventListener('click', onTablistClick, true); } catch (e) {}
+    try { window.removeEventListener('resize', onResize); } catch (e) {}
+    if (wrapperEl && wrapperEl._fhtRO) {
+      try { wrapperEl._fhtRO.disconnect(); } catch (e) {}
+      wrapperEl._fhtRO = null;
+    }
+    restoreStockWrappers();
+    removeLightStyle();
+    try {
+      var stale = document.querySelectorAll(
+        '[id="' + PANEL_ID + '"], [id="' + TAB_ID + '"], [id="' + HOST_ID + '"], [data-fht-qam]'
+      );
+      for (var i = 0; i < stale.length; i++) {
+        var node = stale[i];
+        if (node && node.parentNode) node.parentNode.removeChild(node);
+      }
+    } catch (e) {}
+    wrapperEl = null; tabEl = null; host = null; shadow = null; el = null; tpl = null;
+    try { if (window.__fhtQam && window.__fhtQam.teardown === teardown) window.__fhtQam = null; } catch (e) {}
   }
 
   window.__fhtQam = {
     v: 1, version: QP_VERSION, api: API, ensure: ensure, activate: activate,
     open: function () { activate(true); },
     close: function () { activate(false); },
-    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl, scale: host && host._fhtScale || null }; },
-    teardown: function () {
-      disposed = true;
-      stopTick();
-      active = false;
-      clearInterval(ui.pollTimer);
-      clearInterval(ui.riskTimer);
-      clearTimeout(ui.bootTimer);
-      clearTimeout(syncDebounce);
-      if (el && el.toast && el.toast._tid) { clearTimeout(el.toast._tid); el.toast._tid = null; }
-      if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }
-      if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
-      try { document.removeEventListener('click', onTablistClick, true); } catch (e) {}
-      try { window.removeEventListener('resize', onResize); } catch (e) {}
-      var p = qamParts();
-      if (p) p.wrappers.forEach(function (w) { if (w.style.display === 'none') w.style.display = ''; });
-      [PANEL_ID, TAB_ID, HOST_ID].forEach(function (id) {
-        var n = document.getElementById(id);
-        if (n && n.parentNode) n.parentNode.removeChild(n);
-      });
-      try { window.__fhtQam = null; } catch (e) {}
-    }
+    debug: function () { return { active: active, hasTab: !!document.getElementById(TAB_ID), hasPanel: !!document.getElementById(PANEL_ID), tpl: tpl, scale: host && host._fhtScale || null, syncs: syncCount, hbFails: hbFails, hbInFlight: hbInFlight }; },
+    teardown: teardown
   };
+  startHeartbeat();
   startObserver();
   sync();
 })();

@@ -95,6 +95,15 @@ class BackendHookTests(unittest.TestCase):
         ctl.assert_not_called()
         self.assertEqual(result, {"deferred": "uninstall"})
 
+    def test_on_stop_treats_in_progress_uninstall_as_success(self):
+        with mock.patch.object(hook_common, "restore_fresh",
+                               return_value={"ok": False, "error": "Uninstall is in progress"}), \
+                mock.patch.object(backend, "systemctl") as ctl:
+            ctl.return_value = mock.Mock(returncode=0)
+            result = backend.stop_daemon({})
+        ctl.assert_called_once_with("stop", backend.SERVICE)
+        self.assertEqual(result, {"deferred": "uninstall", "uninstallInProgress": True})
+
 
 class UninstallHookTests(unittest.TestCase):
     def test_success_polls_done_then_waits_inactive(self):
@@ -142,10 +151,20 @@ class UninstallHookTests(unittest.TestCase):
 
     def test_daemon_unavailable_returns_nonzero(self):
         with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=False), \
+                mock.patch.object(uninstall_hook, "unit_file_exists", return_value=True), \
                 mock.patch.object(uninstall_hook, "daemon_action") as action:
             code = uninstall_hook.main()
         action.assert_not_called()
         self.assertEqual(code, 1)
+
+    def test_already_uninstalled_returns_zero(self):
+        with mock.patch.object(uninstall_hook, "ensure_daemon_running", return_value=False), \
+                mock.patch.object(uninstall_hook, "unit_file_exists", return_value=False), \
+                mock.patch.object(uninstall_hook, "process_running", return_value=False), \
+                mock.patch.object(uninstall_hook, "daemon_action") as action:
+            code = uninstall_hook.main()
+        action.assert_not_called()
+        self.assertEqual(code, 0)
 
     def test_ensure_daemon_running_starts_stopped_service(self):
         with mock.patch.object(hook_common, "daemon_healthy", side_effect=[False, False, True]), \

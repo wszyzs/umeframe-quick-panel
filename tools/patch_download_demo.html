@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>0.7 适配补丁下载 · 预览</title>
+<style>
+  :root{
+    --bg:#1b2838;--panel:#23262e;--ink:#c7d5e0;--dim:#8f98a0;--accent:#66c0f4;
+    --warn:#e0a63c;--red:#e05252;--line:#3a4756;--switch-on:#1f9cff;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:radial-gradient(1100px 760px at 50% 0%,#22334a 0%,var(--bg) 70%);color:var(--ink);
+    font-family:"Segoe UI","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}
+  .stage{max-width:640px;margin:0 auto;padding:24px 16px 34px}
+  h1{font-size:15px;font-weight:600;color:var(--dim);margin:0 0 14px;text-align:center;letter-spacing:.2px}
+  .tabs{display:flex;gap:8px;margin:0 0 14px}
+  .tab{flex:1;padding:9px 8px;border-radius:11px;border:1px solid var(--line);background:#1a2433;color:var(--dim);
+    font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+  .tab:hover{color:var(--ink)}
+  .tab.active{background:#25344a;border-color:#4a7aa8;color:#e8f2ff}
+
+  .device{position:relative;height:600px;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:var(--panel)}
+  .panel-mock{position:absolute;inset:0;padding:18px;display:flex;flex-direction:column;gap:2px;opacity:.92}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+  .p-title{font-size:17px;font-weight:700;color:#eef3fa;line-height:1.2}
+  .p-sub{font-size:12px;color:var(--dim);margin-top:3px}
+  .gear{width:44px;height:44px;border-radius:13px;flex:0 0 auto;border:1px solid #334156;background:#151c27;color:#d5deec;display:flex;align-items:center;justify-content:center}
+  .gear svg{width:24px;height:24px}
+
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14.5px}
+  .row .lbl{flex:1;min-width:0}
+  .sw{width:44px;height:24px;border-radius:14px;background:#3a4756;position:relative;flex:none;border:0;padding:0;cursor:pointer;transition:.2s}
+  .sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#8f98a0;transition:.2s}
+  .sw.on{background:var(--switch-on)}.sw.on::after{left:23px;background:#fff}
+  .force-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px 0 4px}
+  .force-btn{padding:10px 6px;border-radius:10px;border:1px solid #3a4c63;background:#17222f;color:#cbd7e8;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .15s}
+  .force-btn:hover:not(:disabled){background:#1e2c40}
+  .force-btn.active{border-color:#4d94d8;background:#1a3a5c;color:#dff1ff}
+  .ctl:disabled,.switch-off{opacity:.38;cursor:not-allowed;filter:none}
+  .sw:disabled,.force-btn:disabled{opacity:.38;cursor:not-allowed}
+  .panel-hint{font-size:12px;color:var(--dim);margin-top:8px}
+
+  /* settings dialog over the panel mock */
+  .settings-overlay{position:absolute;inset:0;background:rgba(8,12,18,.66);display:flex;align-items:center;justify-content:center;padding:14px}
+  .settings-modal{width:100%;max-width:470px;max-height:100%;overflow:auto;background:#1d2531;border:1px solid #33435a;border-radius:16px;padding:16px 16px 14px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+  .settings-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .settings-head h2{margin:0;font-size:19px;font-weight:800;color:#eef4fb}
+  .x{width:34px;height:34px;border-radius:10px;border:1px solid #3c4d64;background:#18222f;color:#cbd7e6;font-size:19px;line-height:1;cursor:pointer}
+  .srow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid #2a3647;font-size:14px;color:#d8e3f0}
+  .srow .val{color:var(--dim);font-size:12.5px;font-weight:600}
+  .sw-sm{width:38px;height:21px;border-radius:12px;background:#3a4756;position:relative;flex:none}
+  .sw-sm::after{content:"";position:absolute;top:2.5px;left:2.5px;width:16px;height:16px;border-radius:50%;background:#9daabb}
+  .sw-sm.on{background:var(--switch-on)}
+  .sw-sm.on::after{left:19px;background:#fff}
+
+  .patch-area{margin-top:10px}
+  .patch-offer{border:1px solid #7a5a22;background:rgba(224,166,60,.12);border-radius:12px;padding:12px 13px}
+  .patch-title{font-size:14.5px;font-weight:700;color:#ffd479;line-height:1.45}
+  .patch-meta{font-size:11.5px;color:#9aa8ba;margin-top:5px;letter-spacing:.1px}
+  .btn{border:0;border-radius:10px;padding:9px 14px;font-size:13.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:filter .15s,opacity .15s,background .15s}
+  .btn.primary{background:var(--switch-on);color:#fff}
+  .btn.primary:hover:not(:disabled){filter:brightness(1.1)}
+  .btn.ghost{background:#2a3646;color:var(--ink);border:1px solid #3a4c63}
+  .btn.ghost:hover:not(:disabled){background:#334358}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .patch-offer .btn{margin-top:10px}
+  .patch-progress{border:1px solid #2b537d;background:#122238;border-radius:12px;padding:12px 13px}
+  .pp-head{display:flex;align-items:baseline;justify-content:space-between;font-size:13.5px;font-weight:700;color:#cde7ff;margin-bottom:8px}
+  .pp-head b{color:#9fd2ff;font-variant-numeric:tabular-nums}
+  .bar{height:8px;border-radius:6px;background:#0d1724;border:1px solid #24384d;overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#1f9cff,#6ac6ff);transition:width .28s ease}
+  .stages{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:5px 10px}
+  .stages li{font-size:12.5px;color:#8193a8;display:flex;align-items:center;gap:6px}
+  .stages li::before{content:"○";font-size:11px;color:#5c6d83}
+  .stages li.done{color:#9fd2ff}
+  .stages li.done::before{content:"✓";color:#57d17a}
+  .stages li.active{color:#fff;font-weight:700}
+  .stages li.active::before{content:"◔";color:#66c0f4}
+  .patch-query{border:1px solid #2b537d;background:#122238;border-radius:12px;padding:12px 13px;font-size:13.5px;color:#cde7ff;font-weight:600;display:flex;align-items:center;gap:9px}
+  .spinner{width:14px;height:14px;border-radius:50%;border:2px solid #2b537d;border-top-color:#66c0f4;animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .patch-notice{border:1px solid #7a5a22;background:rgba(224,166,60,.12);border-radius:12px;padding:12px 13px}
+  .patch-notice .nt{font-size:13.8px;font-weight:700;color:#ffd479;line-height:1.5}
+  .patch-notice .btn{margin-top:10px}
+  .patch-success{border:1px solid #2f6b46;background:rgba(87,209,122,.12);border-radius:12px;padding:12px 13px}
+  .patch-success .st{font-size:14.5px;font-weight:800;color:#7ee39b;line-height:1.45}
+  .patch-success .sm{font-size:11.5px;color:#9aa8ba;margin-top:5px}
+  .patch-ready{border:1px solid #2b537d;background:#122238;border-radius:12px;padding:12px 13px}
+  .patch-ready .rt{font-size:14px;font-weight:700;color:#9fd2ff;line-height:1.5}
+  .patch-ready .rm{font-size:11.5px;color:#8798ab;margin-top:5px}
+  .apply-btn{margin-top:12px;width:100%;padding:11px 12px;font-size:14.5px}
+  .apply-btn:disabled{opacity:.4}
+  .apply-note{font-size:11.5px;color:#8798ab;margin-top:6px;text-align:center}
+
+  .toolbar{display:flex;gap:10px;justify-content:center;margin-top:16px}
+  .explain{max-width:640px;margin:12px auto 0;text-align:center;font-size:12px;color:#8193a8;line-height:1.6}
+  .explain b{color:#b7c8db;font-weight:600}
+  .hint{text-align:center;font-size:12.5px;color:#9fd2ff;min-height:16px;margin-top:8px}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="stage">
+  <h1>0.7 适配补丁下载 · 设置页入口预览（设计稿）</h1>
+
+  <div class="tabs" role="tablist">
+    <button class="tab active" id="tabMismatch" data-scene="mismatch" type="button" role="tab" aria-selected="true">场景一 · 检测到不匹配（有适配）</button>
+    <button class="tab" id="tabNotFound" data-scene="notfound" type="button" role="tab" aria-selected="false">场景二 · 找不到适配</button>
+    <button class="tab" id="tabNormal" data-scene="normal" type="button" role="tab" aria-selected="false">场景三 · 正常（入口隐藏）</button>
+  </div>
+
+  <div class="device" id="device">
+    <!-- background panel mock: per-hand controls grey out when patch is not adapted -->
+    <div class="panel-mock">
+      <div class="panel-head">
+        <div>
+          <div class="p-title">UmeFrame Quick Panel</div>
+          <div class="p-sub">手追控制 · 背景预览</div>
+        </div>
+        <div class="gear" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </div>
+      </div>
+      <div class="row">
+        <span class="lbl">手部追踪</span>
+        <button class="sw on" id="pmMaster" type="button" role="switch" aria-checked="true" aria-label="手部追踪"></button>
+      </div>
+      <div class="row">
+        <span class="lbl">左手永久启用</span>
+        <button class="sw ph-ctl" id="pmLeft" type="button" role="switch" aria-checked="false" aria-label="左手永久启用"></button>
+      </div>
+      <div class="row">
+        <span class="lbl">右手永久启用</span>
+        <button class="sw on ph-ctl" id="pmRight" type="button" role="switch" aria-checked="true" aria-label="右手永久启用"></button>
+      </div>
+      <div class="row">
+        <span class="lbl">防卡保护</span>
+        <button class="sw on" id="pmProtection" type="button" role="switch" aria-checked="true" aria-label="防卡保护"></button>
+      </div>
+      <div class="force-row">
+        <button class="force-btn ph-ctl" id="pmForceLeft" type="button">强制左手</button>
+        <button class="force-btn ph-ctl" id="pmForceRight" type="button">强制右手</button>
+        <button class="force-btn" id="pmForceBoth" type="button">强制双手</button>
+      </div>
+      <div class="panel-hint" id="panelHint"></div>
+    </div>
+
+    <!-- settings dialog -->
+    <div class="settings-overlay">
+      <div class="settings-modal" role="dialog" aria-modal="true" aria-label="设置">
+        <div class="settings-head">
+          <h2>设置</h2>
+          <button class="x" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="srow"><span>语言</span><span class="val">中文（简体）</span></div>
+        <div class="srow"><span>更新渠道</span><span class="val">稳定版 (Stable)</span></div>
+        <div class="srow"><span>防卡保护</span><span class="sw-sm on" aria-hidden="true"></span></div>
+        <div class="srow"><span>找手加速（强制按钮）</span><span class="sw-sm" aria-hidden="true"></span></div>
+
+        <div class="patch-area" id="patchArea">
+          <div class="patch-offer" id="patchOffer" hidden>
+            <div class="patch-title" id="patchTitle">检测到 UmeFrame v1.3.0，当前补丁不适配</div>
+            <div class="patch-meta" id="patchMeta">UmeFrame v1.3.0 · 后端 NPU</div>
+            <button class="btn primary" id="patchDownloadBtn" type="button">下载适配补丁（约 45 KB）</button>
+          </div>
+          <div class="patch-progress" id="patchProgress" hidden>
+            <div class="pp-head"><span id="ppTitle">正在下载适配补丁…</span><b id="patchPct">0%</b></div>
+            <div class="patch-meta" id="ppSub" style="margin:0 0 8px"></div>
+            <div class="bar"><i id="patchBar"></i></div>
+            <ol class="stages" id="patchStages"></ol>
+          </div>
+          <div class="patch-ready" id="patchReady" hidden>
+            <div class="rt">补丁已就绪，请点击『应用修改并备份』启用</div>
+            <div class="rm" id="patchReadyMeta">适配补丁已下载到面板暂存目录并通过校验 · 尚未改动安装目录</div>
+          </div>
+          <div class="patch-query" id="patchQuery" hidden>
+            <span class="spinner" aria-hidden="true"></span><span id="patchQueryText">正在查询适配补丁…</span>
+          </div>
+          <div class="patch-notice" id="patchNotice" hidden>
+            <div class="nt" id="patchNoticeText">UmeFrame v1.4.0 暂无适配补丁，单手功能不可用，其它功能正常</div>
+            <button class="btn ghost" id="recheckBtn" type="button">检查更新</button>
+          </div>
+          <div class="patch-success" id="patchSuccess" hidden>
+            <div class="st">✓ 补丁已安装，单手控制已启用</div>
+            <div class="sm" id="patchSuccessMeta">UmeFrame v1.3.0 · 后端 NPU · 哈希校验通过</div>
+          </div>
+        </div>
+        <button class="btn primary apply-btn" id="applyBtn" type="button" hidden>应用修改并备份</button>
+        <div class="apply-note" id="applyNote" hidden></div>
+
+        <div class="srow" style="margin-top:12px;border-top:1px solid #2a3647"><span style="color:#8fa2b8;font-size:12.5px">UmeFrame Quick Panel</span><span class="val">v0.7.0 预览</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <button class="btn ghost" id="resetBtn" type="button">重置演示</button>
+  </div>
+  <div class="hint" id="hint"></div>
+  <div class="explain">检测 = <b>VERSION + 二进制 sha256 + 补丁标记</b>；下载只写入面板暂存目录，点击<b>『应用修改并备份』</b>后才备份并替换；用户改文本配置不影响。</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var SCENES = {
+    mismatch: { ver: '1.3.0', backend: 'NPU' },
+    notfound: { ver: '1.4.0', backend: 'CPU' },
+    normal: { ver: '1.3.0', backend: 'NPU' }
+  };
+  var DOWNLOAD_STAGES = ['下载差分', '校验原版', '合成', '校验结果'];
+  var APPLY_STAGES = ['备份', '替换'];
+  var state = { scene: 'mismatch', phase: 'idle', stage: 0, timers: [], stageListKey: '' };
+  var tabs = [$('tabMismatch'), $('tabNotFound'), $('tabNormal')];
+  var phCtl = Array.prototype.slice.call(document.querySelectorAll('.ph-ctl'));
+
+  function clearTimers() {
+    state.timers.forEach(function (id) { clearTimeout(id); });
+    state.timers = [];
+  }
+  function later(ms, fn) { state.timers.push(setTimeout(fn, ms)); }
+
+  function reset(scene) {
+    clearTimers();
+    state.scene = scene || state.scene;
+    state.phase = 'idle';
+    state.stage = 0;
+    state.stageListKey = '';
+    $('hint').textContent = '';
+    render();
+  }
+
+  function setStages(listKey, list) {
+    if (state.stageListKey === listKey) return;
+    state.stageListKey = listKey;
+    var ol = $('patchStages');
+    ol.innerHTML = '';
+    list.forEach(function (name) {
+      var li = document.createElement('li');
+      li.textContent = name;
+      ol.appendChild(li);
+    });
+  }
+
+  function render() {
+    var sc = SCENES[state.scene];
+    var isNormal = state.scene === 'normal';
+    var installed = state.scene === 'mismatch' && state.phase === 'success';
+    var perHandEnabled = isNormal || installed;
+
+    tabs.forEach(function (t) {
+      var on = t.getAttribute('data-scene') === state.scene;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+    });
+
+    /* background panel mock: per-hand controls greyed until a patch is installed */
+    phCtl.forEach(function (b) { b.disabled = !perHandEnabled; });
+    $('panelHint').textContent = perHandEnabled
+      ? '单手控制可用（补丁匹配）'
+      : '单手控制未启用（当前补丁不适配）';
+
+    var showOffer = !isNormal && state.phase === 'idle';
+    var showProgress = state.scene === 'mismatch' && (state.phase === 'downloading' || state.phase === 'applying');
+    var showReady = state.scene === 'mismatch' && state.phase === 'ready';
+    var showQuery = state.phase === 'querying';
+    var showNotice = state.scene === 'notfound' && state.phase === 'notfound';
+    var showSuccess = installed;
+
+    $('patchArea').hidden = isNormal;
+    $('patchOffer').hidden = !showOffer;
+    $('patchProgress').hidden = !showProgress;
+    $('patchReady').hidden = !showReady;
+    $('patchQuery').hidden = !showQuery;
+    $('patchNotice').hidden = !showNotice;
+    $('patchSuccess').hidden = !showSuccess;
+
+    /* 应用修改并备份: visible only in scene 1 (mismatch flow), enabled once the patch is staged (ready) */
+    var applyBtn = $('applyBtn');
+    var applyNote = $('applyNote');
+    var showApply = state.scene === 'mismatch' && state.phase !== 'success';
+    applyBtn.hidden = !showApply;
+    applyNote.hidden = !showApply;
+    applyBtn.disabled = state.phase !== 'ready';
+    if (showApply) {
+      applyNote.textContent = state.phase === 'ready'
+        ? '将先备份原始二进制与配置，再替换并校验结果。'
+        : '请先下载适配补丁；就绪后点击此按钮才会备份并替换。';
+    }
+
+    if (showOffer) {
+      $('patchTitle').textContent = '检测到 UmeFrame v' + sc.ver + '，当前补丁不适配';
+      $('patchMeta').textContent = 'UmeFrame v' + sc.ver + ' · 后端 ' + sc.backend;
+    }
+    if (showProgress) {
+      var applying = state.phase === 'applying';
+      var list = applying ? APPLY_STAGES : DOWNLOAD_STAGES;
+      setStages(applying ? 'apply' : 'download', list);
+      var pct = Math.round(state.stage / list.length * 100);
+      $('ppTitle').textContent = applying ? '正在备份并替换…' : '正在下载适配补丁到暂存目录…';
+      $('ppSub').textContent = applying
+        ? '先备份原始二进制与配置，再替换并校验结果'
+        : '只写入面板自己的暂存目录并校验哈希，不会改动安装目录';
+      $('patchPct').textContent = pct + '%';
+      $('patchBar').style.width = pct + '%';
+      Array.prototype.slice.call($('patchStages').children).forEach(function (li, i) {
+        li.classList.toggle('done', i < state.stage);
+        li.classList.toggle('active', i === state.stage && state.stage < list.length);
+      });
+    }
+    if (showReady) {
+      $('patchReadyMeta').textContent = '适配补丁已下载到面板暂存目录并通过校验 · 尚未改动安装目录（UmeFrame v' + sc.ver + ' · 后端 ' + sc.backend + '）';
+    }
+    if (showQuery) {
+      $('patchQueryText').textContent = state.queryKind === 'recheck' ? '正在检查更新…' : '正在查询适配补丁…';
+    }
+    if (showNotice) {
+      $('patchNoticeText').textContent = 'UmeFrame v' + sc.ver + ' 暂无适配补丁，单手功能不可用，其它功能正常';
+      $('recheckBtn').disabled = false;
+      $('recheckBtn').textContent = '检查更新';
+    }
+    if (showSuccess) {
+      $('patchSuccessMeta').textContent = 'UmeFrame v' + sc.ver + ' · 后端 ' + sc.backend + ' · 哈希校验通过';
+    }
+  }
+
+  $('patchDownloadBtn').addEventListener('click', function () {
+    if (state.phase !== 'idle') return;
+    if (state.scene === 'mismatch') {
+      /* Step 1: download diff to the panel's own staging dir + verify hashes. No install-dir changes. */
+      state.phase = 'downloading';
+      state.stage = 0;
+      render();
+      for (var i = 0; i < DOWNLOAD_STAGES.length; i++) {
+        (function (step) {
+          later((step + 1) * 320, function () {
+            state.stage = step + 1;
+            if (state.stage >= DOWNLOAD_STAGES.length) {
+              later(220, function () {
+                state.phase = 'ready';
+                render();
+              });
+            }
+            render();
+          });
+        })(i);
+      }
+      return;
+    }
+    if (state.scene === 'notfound') {
+      state.phase = 'querying';
+      state.queryKind = 'query';
+      render();
+      later(800, function () {
+        state.phase = 'notfound';
+        render();
+      });
+    }
+  });
+
+  $('applyBtn').addEventListener('click', function () {
+    /* Step 2: only this click backs up original binaries+configs, replaces, then applies. */
+    if (state.scene !== 'mismatch' || state.phase !== 'ready') return;
+    state.phase = 'applying';
+    state.stage = 0;
+    render();
+    for (var i = 0; i < APPLY_STAGES.length; i++) {
+      (function (step) {
+        later((step + 1) * 360, function () {
+          state.stage = step + 1;
+          if (state.stage >= APPLY_STAGES.length) {
+            later(260, function () {
+              state.phase = 'success';
+              render();
+            });
+          }
+          render();
+        });
+      })(i);
+    }
+  });
+
+  $('recheckBtn').addEventListener('click', function () {
+    if (state.scene !== 'notfound' || state.phase !== 'notfound') return;
+    state.phase = 'querying';
+    state.queryKind = 'recheck';
+    render();
+    $('recheckBtn').disabled = true;
+    later(750, function () {
+      state.phase = 'notfound';
+      state.queryKind = '';
+      render();
+      $('hint').textContent = '已重新检查：UmeFrame v' + SCENES.notfound.ver + ' 仍暂无适配补丁。';
+    });
+  });
+
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () { reset(t.getAttribute('data-scene')); });
+  });
+  $('resetBtn').addEventListener('click', function () { reset(state.scene); });
+
+  render();
+})();
+</script>
+</body>
+</html>
