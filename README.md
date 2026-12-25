@@ -1,3 +1,5 @@
+> **⚠️ 本项目已归档（2026-12-25），停止维护。** 最终版本为 [v0.7.0-beta.1](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.7.0-beta.1)（测试版），核心功能可用。差分补丁的跨环境适配问题（用户自编译二进制哈希不一致）未能彻底解决，相关改进停留在设计阶段（见 TODO.md）。**如有需求，欢迎自行构建安装**：面板本体 sh install.sh 即可；单手补丁可用 device/patch/apply_qp.py 对 UmeFrame 源码打补丁后按官方 rame_install.sh 在 Frame 上自行编译安装，适配任何环境（步骤见下文与 device/patch/README.md）。仓库只读，代码与文档保留供参考或 fork。
+
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
 
