@@ -50,6 +50,17 @@
 - **90Hz 门禁**：`fast_hands` 读到 90 时模式类控件（主开关、强制、永久开/关、屏蔽时长）置灰且后端拒绝，切回 60/Off 自动恢复；运行中切 90 不干预。
 - **更新**：GitHub Releases 或局域网 `update-feed`（`~/.config/fht-qam/update-feed`），Stable/Beta 渠道，semver 比较、SHA-256 校验、安全解包、VERSION 核对。默认更新源通过 GitHub Releases API 列表解析最新发布（Stable 渠道跳过预发布，Beta 渠道包含预发布；不依赖已失效的 `/releases/latest`）；包版本、文件名与校验和以 Release 内 `update.json` 为准（本测试版 tag `v0.7.0-beta.1` 与包 `VERSION` / 资产名 `umeframe-quick-panel-0.7.0-beta.1.tar.gz` / `update.json` 版本一致，二进制补丁握手 `QP_PATCH_VERSION` 独立保持 `0.7.0`；新版本 updater 仍容忍 tag 与包核心版本不一致的旧布局），`update.json` 不可达时回退到 tag 归一化版本与资产 digest；在 `update-feed` 写入 `tag:vX.Y.Z-beta.N`（或设置环境变量 `FHT_QAM_UPDATE_TAG`）可固定解析指定 GitHub Release，离线或 404 时优雅降级。安装采用暂存替换：先把全部程序与语言资源解到安装目录旁临时目录，再逐项替换并保留旧文件；替换发生 I/O 错误时恢复已换下的原文件，完成后重启服务。
 
+### 补丁手动放置（离线 / 在线下载失败时）
+
+设置里的补丁按钮优先使用安装包内置差分（命中时显示「准备适配补丁」，全程离线）；内置未命中才联网查 [patches 发布页](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/patches)。设备无法联网时可手动放置：
+
+1. 在能联网的电脑从 `patches` 发布页下载所需 `.bsdiff`（保持原文件名）和最新 `patch-index.json`。
+2. `.bsdiff` 放进 `~/.local/share/umeframe-quick-panel/patch/prebuilt/diffs/`（与索引 `diff.file` 相对路径一致）。
+3. 新条目不在内置索引时，把最新索引按远程缓存格式写入 `~/.config/fht-qam/patch-index-remote.json`（格式见 [prebuilt/README.md](device/patch/prebuilt/README.md)）。
+4. 重启 `fht-qam` 服务或点设置里的「检查更新」即可看到条目。文件 SHA-256 与索引不符会被明确拒绝；放置补丁不会自动修改 UmeFrame，写入仍需点「应用修改并备份」。
+
+每个差分适配哪个项目、哪种安装方式，见 [prebuilt/README.md](device/patch/prebuilt/README.md) 的适配对照表。
+
 ## 安装
 
 ### GitHub 直接下载
