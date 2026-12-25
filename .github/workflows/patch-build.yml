@@ -12,8 +12,6 @@ name: patch-build
 # NOTE: the schedule activates as soon as this file lands on the default branch.
 
 on:
-  schedule:
-    - cron: "23 3 * * *"
   workflow_dispatch:
     inputs:
       variant:
