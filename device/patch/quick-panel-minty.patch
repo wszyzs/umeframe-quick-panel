@@ -766,7 +766,7 @@ new file mode 100644
 +
 +// Quick Panel native patch handshake marker. The daemon greps this string in
 +// the driver/tracker binaries and compares the version with the panel version.
-+#define QP_PATCH_VERSION "0.6.7"
++#define QP_PATCH_VERSION "0.7.0"
 +#if defined(__GNUC__) || defined(__clang__)
 +__attribute__((used))
 +#endif
