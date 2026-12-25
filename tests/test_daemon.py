@@ -1155,7 +1155,7 @@ class PanelTest(unittest.TestCase):
         self.do("force", side="right")
         started, release = threading.Event(), threading.Event()
 
-        def slow_feed(url):
+        def slow_feed(url, **kw):
             started.set()
             release.wait(4)
             return []
@@ -1318,7 +1318,7 @@ class PanelTest(unittest.TestCase):
                 "assets": [{"name": "umeframe-quick-panel-0.3.0-beta.1.tar.gz", "browser_download_url": "https://example.invalid/b.tar.gz",
                             "size": 10, "digest": "sha256:" + "b" * 64}]}
         draft = {"tag_name": "v9.9.9", "draft": True, "prerelease": False, "assets": []}
-        self.panel._http_json = lambda url: [draft, beta, stable]
+        self.panel._http_json = lambda url, **kw: [draft, beta, stable]
         r = self.do("check_update")
         self.assertTrue(r["ok"], r)
         info = r["updateInfo"]
@@ -1362,7 +1362,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.1", "downloadUrl": "https://example.invalid/pkg.tar.gz",
             "sha256": sig, "assetName": "umeframe-quick-panel-0.2.1.tar.gz",
         }
-        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
         r = self.do("update_install")
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["installedVersion"], "0.2.1")
@@ -1382,7 +1382,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/pkg.tar.gz",
             "sha256": "c" * 64,
         }
-        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
         r = self.do("update_install")
         self.assertFalse(r["ok"])
         self.assertIn("checksum", r["error"])
@@ -1398,7 +1398,7 @@ class PanelTest(unittest.TestCase):
             "available": True, "latestVersion": "0.2.2", "downloadUrl": "https://example.invalid/e.tar.gz",
             "sha256": hashlib.sha256(evil).hexdigest(),
         }
-        self.panel._http_get = lambda url, dest: dest.write_bytes(evil)
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(evil)
         r = self.do("update_install")
         self.assertFalse(r["ok"])
         self.assertIn("bad archive", r["error"])
@@ -1412,7 +1412,7 @@ class PanelTest(unittest.TestCase):
                 "stable": {"version": "0.2.0", "file": "s.tar.gz", "sha256": "a" * 64},
                 "beta": {"version": "0.2.1-beta.1", "file": "b.tar.gz", "sha256": "b" * 64, "notes": "beta notes"},
             }}
-            self.panel._http_json = lambda url: feed
+            self.panel._http_json = lambda url, **kw: feed
             r = self.do("check_update")
             self.assertTrue(r["ok"], r)
             self.assertFalse(r["updateInfo"]["available"])
@@ -1437,21 +1437,255 @@ class PanelTest(unittest.TestCase):
             "downloadUrl": "https://example.invalid/pkg.tar.gz",
             "sha256": sig, "assetName": "umeframe-quick-panel-%s.tar.gz" % version,
         }
-        self.panel._http_get = lambda url, dest: dest.write_bytes(pkg)
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
         return pkg
 
+    def _github_release(self, tag, package_version, pkg_bytes, prerelease, extra_assets=()):
+        name = "umeframe-quick-panel-%s.tar.gz" % package_version
+        sig = hashlib.sha256(pkg_bytes).hexdigest()
+        meta = {
+            "version": package_version,
+            "channel": "beta" if prerelease else "stable",
+            "file": name,
+            "sha256": sig,
+            "size": len(pkg_bytes),
+            "builtAt": 1,
+        }
+        assets = [
+            {"name": name, "browser_download_url": "https://example.invalid/dl/" + name,
+             "size": len(pkg_bytes), "digest": "sha256:" + sig},
+            {"name": "update.json", "browser_download_url": "https://example.invalid/dl/update.json"},
+        ] + list(extra_assets)
+        release = {
+            "tag_name": tag, "draft": False, "prerelease": bool(prerelease),
+            "html_url": "https://example.invalid/releases/" + tag, "body": "notes for " + tag,
+            "assets": assets,
+        }
+        return release, meta
+
+    def test_update_semver_prerelease_ordering(self):
+        self.assertEqual(fht_qamd.VERSION, "0.7.0-beta.1")
+        self.assertEqual(fht_qamd.QP_PATCH_VERSION, "0.7.0")
+        self.assertTrue(fht_qamd.version_gt("0.7.0", "0.7.0-beta.1"))
+        self.assertTrue(fht_qamd.version_gt("0.7.0-beta.2", "0.7.0-beta.1"))
+        self.assertTrue(fht_qamd.version_gt("0.7.0-beta.1", "0.6.7"))
+        self.assertFalse(fht_qamd.version_gt("0.7.0-beta.1", "0.7.0"))
+        self.assertFalse(fht_qamd.version_gt("0.7.0-beta.1", "0.7.0-beta.1"))
+        self.assertTrue(fht_qamd._package_version_matches("0.7.0-beta.1", "0.7.0-beta.1"))
+        self.assertTrue(fht_qamd._package_version_matches("0.7.0", "0.7.0-beta.1"))
+        self.assertFalse(fht_qamd._package_version_matches("0.7.0-beta.1", "0.7.0"))
+
+    def test_update_beta_tag_with_prerelease_package_version(self):
+        """Beta tag v0.7.0-beta.1 + package VERSION 0.7.0-beta.1 works; stable tags keep working."""
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        write(self.install / "VERSION", "0.6.7\n")  # existing user upgrading to the 0.7 beta
+        pkg = self._update_package("0.7.0-beta.1")
+        release, meta = self._github_release("v0.7.0-beta.1", "0.7.0-beta.1", pkg, prerelease=True)
+        calls = []
+
+        def fake_http_json(url, **kw):
+            calls.append(url)
+            if "api.github.com" in url:
+                return [release]
+            if url.endswith("update.json"):
+                return meta
+            raise AssertionError("unexpected URL: %s" % url)
+
+        self.do("set_update_channel", channel="beta")
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+            r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        info = r["updateInfo"]
+        self.assertTrue(info["available"], info)
+        self.assertEqual(info["latestVersion"], "0.7.0-beta.1")
+        self.assertEqual(info["latestTag"], "v0.7.0-beta.1")
+        self.assertTrue(info["prerelease"])
+        self.assertEqual(info["assetName"], "umeframe-quick-panel-0.7.0-beta.1.tar.gz")
+        self.assertEqual(info["sha256"], meta["sha256"])
+        self.assertTrue(any(u.endswith("update.json") for u in calls), calls)
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
+        r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["installedVersion"], "0.7.0-beta.1")
+        self.assertEqual((self.install / "VERSION").read_text(encoding="utf-8").strip(), "0.7.0-beta.1")
+        self.assertEqual((self.install / "fht_qamd.py").read_bytes(), b"NEW-DAEMON")
+
+        # Stable channel skips the prerelease (and drafts); stable tag path still works.
+        self.do("set_update_channel", channel="stable")
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+            r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["updateInfo"]["available"])
+        self.assertIsNone(r["updateInfo"]["latestVersion"])
+
+        pkg2 = self._update_package("0.7.1")
+        stable_release, stable_meta = self._github_release("v0.7.1", "0.7.1", pkg2, prerelease=False)
+
+        def fake_stable(url, **kw):
+            if "api.github.com" in url:
+                return [release, stable_release]
+            if url.endswith("update.json"):
+                return stable_meta
+            raise AssertionError("unexpected URL: %s" % url)
+
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_stable):
+            r = self.do("check_update")
+        info = r["updateInfo"]
+        self.assertTrue(info["available"], info)
+        self.assertEqual(info["latestVersion"], "0.7.1")
+        self.assertEqual(info["latestTag"], "v0.7.1")
+        self.assertFalse(info["prerelease"])
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg2)
+        r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["installedVersion"], "0.7.1")
+
+    def test_update_final_release_supersedes_beta(self):
+        """An installed 0.7.0-beta.1 auto-updates to final 0.7.0 (semver: release > prerelease)."""
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        write(self.install / "VERSION", "0.7.0-beta.1\n")
+        self.assertEqual(self.panel.version(), "0.7.0-beta.1")
+        pkg = self._update_package("0.7.0")
+        release, meta = self._github_release("v0.7.0", "0.7.0", pkg, prerelease=False)
+
+        def fake_http_json(url, **kw):
+            if "api.github.com" in url:
+                return [release]
+            if url.endswith("update.json"):
+                return meta
+            raise AssertionError("unexpected URL: %s" % url)
+
+        # Default stable channel must see final 0.7.0 as newer than the installed beta.
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+            r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        info = r["updateInfo"]
+        self.assertTrue(info["available"], info)
+        self.assertEqual(info["latestVersion"], "0.7.0")
+        self.assertEqual(info["latestTag"], "v0.7.0")
+        self.assertFalse(info["prerelease"])
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
+        r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["installedVersion"], "0.7.0")
+        self.assertEqual((self.install / "VERSION").read_text(encoding="utf-8").strip(), "0.7.0")
+
+    def test_update_tolerates_tag_package_core_mismatch(self):
+        """Robustness: beta tag v0.7.0-beta.1 with update.json package VERSION 0.7.0 is still tolerated."""
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        write(self.install / "VERSION", "0.6.7\n")
+        pkg = self._update_package("0.7.0")
+        release, meta = self._github_release("v0.7.0-beta.1", "0.7.0", pkg, prerelease=True)
+
+        def fake_http_json(url, **kw):
+            if "api.github.com" in url:
+                return [release]
+            if url.endswith("update.json"):
+                return meta
+            raise AssertionError("unexpected URL: %s" % url)
+
+        self.do("set_update_channel", channel="beta")
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+            r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        info = r["updateInfo"]
+        self.assertTrue(info["available"], info)
+        self.assertEqual(info["latestVersion"], "0.7.0")
+        self.assertEqual(info["latestTag"], "v0.7.0-beta.1")
+        self.assertEqual(info["assetName"], "umeframe-quick-panel-0.7.0.tar.gz")
+        self.panel._http_get = lambda url, dest, **kw: dest.write_bytes(pkg)
+        r = self.do("update_install")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["installedVersion"], "0.7.0")
+        self.do("set_update_channel", channel="stable")
+
+    def test_update_metadata_fallbacks_and_offline(self):
+        os.environ["FHT_QAM_TEST_NO_SERVICE_RESTART"] = "1"
+        write(self.install / "VERSION", "0.6.7\n")
+        pkg = self._update_package("0.7.0")
+        release, meta = self._github_release("v0.7.0-beta.1", "0.7.0", pkg, prerelease=True)
+        self.do("set_update_channel", channel="beta")
+        # Offline API failure is reported gracefully (ActionError -> ok False).
+        with mock.patch.object(self.panel, "_http_json", side_effect=OSError("offline")):
+            r = self.do("check_update")
+        self.assertFalse(r["ok"], r)
+        self.assertIn("update check failed", r["error"])
+        # update.json 404: fall back to tag-normalized package version + asset digest.
+        def fake_http_json(url, **kw):
+            if "api.github.com" in url:
+                return [release]
+            raise RuntimeError("GET update.json -> 404 not found")
+
+        with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+            r = self.do("check_update")
+        self.assertTrue(r["ok"], r)
+        info = r["updateInfo"]
+        self.assertTrue(info["available"], info)
+        self.assertEqual(info["latestVersion"], "0.7.0")
+        self.assertEqual(info["latestTag"], "v0.7.0-beta.1")
+        self.assertEqual(info["sha256"], meta["sha256"])
+        self.assertEqual(info["assetName"], "umeframe-quick-panel-0.7.0.tar.gz")
+
+    def test_update_feed_explicit_tag_and_explicit_pin(self):
+        # GitHub release pinned by explicit tag in the update-feed config (tag:...).
+        pkg = self._update_package("0.7.0")
+        release, meta = self._github_release("v0.7.0-beta.1", "0.7.0", pkg, prerelease=True)
+        os.environ["FHT_QAM_UPDATE_FEED"] = "tag:v0.7.0-beta.1"
+        os.environ.pop("FHT_QAM_UPDATE_TAG", None)
+        write(self.install / "VERSION", "0.6.7\n")
+        try:
+            def fake_http_json(url, **kw):
+                if "api.github.com" in url:
+                    return [release]
+                if url.endswith("update.json"):
+                    return meta
+                raise AssertionError("unexpected URL: %s" % url)
+
+            # Channel stays stable, but the explicit tag pin resolves the prerelease anyway.
+            with mock.patch.object(self.panel, "_http_json", side_effect=fake_http_json):
+                r = self.do("check_update")
+            self.assertTrue(r["ok"], r)
+            info = r["updateInfo"]
+            self.assertTrue(info["available"], info)
+            self.assertEqual(info["latestVersion"], "0.7.0")
+            self.assertEqual(info["latestTag"], "v0.7.0-beta.1")
+        finally:
+            os.environ.pop("FHT_QAM_UPDATE_FEED", None)
+        # LAN feed entry with only an explicit tag normalizes the package version (v0.7.0-beta.1 -> 0.7.0).
+        sig = hashlib.sha256(pkg).hexdigest()
+        os.environ["FHT_QAM_UPDATE_FEED"] = "http://10.0.0.5:18080/update.json"
+        try:
+            feed = {"tag": "v0.7.0-beta.1", "file": "umeframe-quick-panel-0.7.0.tar.gz", "sha256": sig, "size": len(pkg)}
+            self.panel._http_json = lambda url, **kw: feed
+            with mock.patch.object(self.panel, "_http_json", side_effect=lambda url, **kw: feed):
+                r = self.do("check_update")
+                # Tag-derived prerelease single entry requires the beta channel.
+                self.assertTrue(r["ok"], r)
+                self.assertFalse(r["updateInfo"]["available"])
+                self.do("set_update_channel", channel="beta")
+                r = self.do("check_update")
+            self.assertTrue(r["ok"], r)
+            info = r["updateInfo"]
+            self.assertTrue(info["available"], info)
+            self.assertEqual(info["latestVersion"], "0.7.0")
+            self.assertEqual(info["latestTag"], "v0.7.0-beta.1")
+            self.assertTrue(info["prerelease"])
+        finally:
+            os.environ.pop("FHT_QAM_UPDATE_FEED", None)
+            self.do("set_update_channel", channel="stable")
+
     def test_patch_version_detection_and_health(self):
-        self.assertEqual(fht_qamd.QP_PATCH_VERSION, "0.6.7")
+        self.assertEqual(fht_qamd.QP_PATCH_VERSION, "0.7.0")
         st = self.panel.build_state()
         self.assertFalse(st["patchMismatch"])
         self.assertEqual(st["patchStatus"], "unpatched")
         self.assertIsNone(st["patchActual"])
-        self.set_patch_versions("0.6.7", "0.6.7")
+        self.set_patch_versions("0.7.0", "0.7.0")
         st = self.panel.build_state()
         self.assertFalse(st["patchMismatch"])
         self.assertEqual(st["patchStatus"], "ok")
-        self.assertEqual(st["patchActual"], "0.6.7")
-        self.assertEqual(st["patchExpected"], "0.6.7")
+        self.assertEqual(st["patchActual"], "0.7.0")
+        self.assertEqual(st["patchExpected"], "0.7.0")
         self.assertFalse(st["showPatchMismatchDialog"])
 
         self.set_patch_versions("0.6.0", "0.6.0")
@@ -1465,7 +1699,7 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(st["safeMode"])
         self.assertTrue(any("native patch version mismatch" in line for line in logs.output), logs.output)
 
-        self.set_patch_versions("0.6.7", "0.6.0")
+        self.set_patch_versions("0.7.0", "0.6.0")
         self.assertEqual(self.panel.build_state()["patchActual"], "mixed")
         self.set_patch_versions(None, "0.6.0")
         self.assertTrue(self.panel.build_state()["patchMismatch"])
@@ -1482,7 +1716,7 @@ class PanelTest(unittest.TestCase):
                 data = json.loads(resp.read())
             self.assertTrue(data["patchMismatch"])
             self.assertEqual(data["patchActual"], "unknown")
-            self.assertEqual(data["patchExpected"], "0.6.7")
+            self.assertEqual(data["patchExpected"], "0.7.0")
         finally:
             server.shutdown()
             server.server_close()
@@ -1674,7 +1908,7 @@ class PanelTest(unittest.TestCase):
             for version in ("0.2.0", "0.1.9"):
                 self._queue_update(version)
                 calls = []
-                self.panel._http_get = lambda url, dest, calls=calls: calls.append(url)
+                self.panel._http_get = lambda url, dest, calls=calls, **kw: calls.append(url)
                 r = self.do("update_install")
                 self.assertFalse(r["ok"], (version, r))
                 self.assertIn("downgrade", r["error"].lower(), r)

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var QP_VERSION = '0.6.7';
+  var QP_VERSION = '0.7.0-beta.1';
   var API = window.__FHT_QAM_API__ || 'http://127.0.0.1:17872';
   var POLL_OPEN_MS = 1200;
   var HEARTBEAT_MS = 1300;
@@ -49,7 +49,9 @@
     mismatchBusy: false, mismatchNoticePending: false,
     mismatchRestored: false, mismatchDeferred: false, mismatchTimers: [],
     mismatchRestoreWarning: '', diagBusy: false, diagCopied: false, diagTimer: null,
-    diagPathCopied: false, diagPathTimer: null, backupChoiceBusy: false, backupNeverShow: false
+    diagPathCopied: false, diagPathTimer: null, backupChoiceBusy: false, backupNeverShow: false,
+    patchQuerying: false, patchRechecking: false, patchApplying: false, patchJustApplied: false,
+    patchPollTimer: null, patchStageKey: ''
   };
 
   /* ------------------------------------------------------------------ DOM refs (filled by initPanelDom) */
@@ -157,6 +159,150 @@
     if (srv.updateLocked === true || srv.updateReplayPending === true) return true;
     var phase = srv.updatePhase;
     return phase === 'restoring' || phase === 'installing' || phase === 'replay_pending';
+  }
+  /* Differential patch offer (0.7): the daemon decides visibility from the native
+   * handshake + pristine binary hashes; the frontend only renders patchFlow.
+   *   offer → downloading → ready   (download only stages in the panel dir)
+   *   apply happens only through the existing applyBtn (backup_apply)
+   *   no_entry → 检查更新 (patch_check) re-queries the remote index      */
+  var PATCH_DOWNLOAD_STAGE_KEYS = ['patchStageDownload', 'patchStageVerifySource', 'patchStageMerge', 'patchStageVerifyResult'];
+  var PATCH_APPLY_STAGE_KEYS = ['patchStageBackup', 'patchStageReplace'];
+  function patchFlow() {
+    if (!srv || !srv.patchFlow || typeof srv.patchFlow !== 'object') return null;
+    return srv.patchFlow;
+  }
+  function patchKb(bytes) {
+    var n = Number(bytes) || 0;
+    return String(Math.max(1, Math.round(n / 1024)));
+  }
+  function patchIsReady() {
+    var f = patchFlow();
+    return !!(srv && srv.umeInstalled !== false && f && f.visible === true && f.phase === 'ready');
+  }
+  /* Patch-mismatch safe mode is recoverable by applying a verified staged
+   * patch (server allows backup_apply in that state). backupMissing safe mode
+   * stays read-only. */
+  function patchMismatchRecovery() {
+    return !!(srv && srv.safeModeReason === 'patchMismatch' && patchIsReady() && !updateLockActive());
+  }
+  var PATCH_VARIANT_LABEL_KEYS = { zymooll: 'patchVariantZymooll', minty: 'patchVariantMinty' };
+  function patchVariantSuffix(flow) {
+    var key = flow && PATCH_VARIANT_LABEL_KEYS[flow.variant];
+    return key ? ' · ' + t(key) : '';
+  }
+  function setPatchStages(listKey, keys) {
+    if (!el || !el.patchStages || ui.patchStageKey === listKey) return;
+    ui.patchStageKey = listKey;
+    el.patchStages.innerHTML = '';
+    keys.forEach(function (key) {
+      var li = document.createElement('li');
+      li.textContent = t(key);
+      el.patchStages.appendChild(li);
+    });
+  }
+  function stopPatchPoll() {
+    if (ui.patchPollTimer) { clearInterval(ui.patchPollTimer); ui.patchPollTimer = null; }
+  }
+  function renderPatchFlow() {
+    if (!el || !el.patchArea) return;
+    var flow = patchFlow();
+    var installed = !!(srv && srv.umeInstalled !== false);
+    var visible = !!(installed && flow && flow.visible === true);
+    var phase = flow ? flow.phase : 'hidden';
+    var querying = !!ui.patchQuerying;
+    var applying = !!ui.patchApplying;
+    var showSuccess = !!(ui.patchJustApplied && installed && !querying && !applying && (!flow || flow.visible !== true));
+    var downloading = !!(visible && phase === 'downloading');
+    el.patchArea.hidden = !(visible || querying || applying || showSuccess);
+    var v = (flow && flow.umeVersion) || srv.umeVersion || srv.umeFrameVersion || '?';
+    var backend = (flow && flow.backend) || srv.backend || '-';
+    var showOffer = visible && phase === 'offer' && !querying && !applying;
+    var showProgress = (downloading || applying) && !querying;
+    var showReady = visible && phase === 'ready' && !querying && !applying;
+    var showQuery = querying && !applying;
+    var showNotice = visible && phase === 'no_entry' && !querying && !applying;
+    var showLegacy = visible && phase === 'legacy' && !querying && !applying;
+    var variantSuffix = patchVariantSuffix(flow);
+    el.patchOffer.hidden = !showOffer;
+    el.patchProgress.hidden = !showProgress;
+    el.patchReady.hidden = !showReady;
+    el.patchQuery.hidden = !showQuery;
+    el.patchNotice.hidden = !showNotice;
+    if (el.patchLegacy) el.patchLegacy.hidden = !showLegacy;
+    el.patchSuccess.hidden = !showSuccess;
+    if (showOffer) {
+      el.patchOfferTitle.textContent = t('patchOfferTitle').replace('{v}', v);
+      el.patchOfferMeta.textContent = t('patchOfferMeta').replace('{v}', v).replace('{backend}', backend) + variantSuffix;
+      var err = flow && flow.error && flow.error.message ? String(flow.error.message) : '';
+      el.patchOfferError.hidden = !err;
+      el.patchOfferError.textContent = err ? t('patchDownloadFailed').replace('{e}', err) : '';
+      var size = flow ? Number(flow.diffBytes) || 0 : 0;
+      el.patchDownloadBtn.textContent = size > 0
+        ? t('patchDownloadBtn').replace('{kb}', patchKb(size))
+        : t('patchDownloadBtnNoSize');
+      el.patchDownloadBtn.disabled = !(flow && flow.canDownload === true) || updateLockActive() || applying || querying;
+    }
+    if (showProgress) {
+      var step = 0;
+      var pct = 0;
+      var list = PATCH_DOWNLOAD_STAGE_KEYS;
+      if (applying) {
+        list = PATCH_APPLY_STAGE_KEYS;
+        el.patchProgressTitle.textContent = t('patchApplyingTitle');
+        el.patchProgressSub.textContent = t('patchApplyingSub');
+        setPatchStages('apply', PATCH_APPLY_STAGE_KEYS);
+        step = 0;
+        pct = 0;
+      } else {
+        setPatchStages('download', PATCH_DOWNLOAD_STAGE_KEYS);
+        el.patchProgressTitle.textContent = t('patchDownloadingTitle');
+        el.patchProgressSub.textContent = t('patchDownloadingSub');
+        var prog = (flow && flow.progress) || null;
+        if (prog) {
+          step = Math.max(0, Math.min(list.length, Number(prog.step) || 0));
+          pct = Math.max(0, Math.min(100, Number(prog.pct) || 0));
+        }
+      }
+      el.patchPct.textContent = pct + '%';
+      el.patchBar.style.width = pct + '%';
+      Array.prototype.slice.call(el.patchStages.children).forEach(function (li, i) {
+        li.classList.toggle('done', i < step);
+        li.classList.toggle('active', i === step && step < list.length);
+      });
+    }
+    if (showReady) {
+      el.patchReadyTitle.textContent = t('patchReadyTitle');
+      el.patchReadyMeta.textContent = t('patchReadyMeta').replace('{v}', v).replace('{backend}', backend) + variantSuffix;
+    }
+    if (showQuery) {
+      el.patchQueryText.textContent = ui.patchRechecking ? t('patchRechecking') : t('patchQuerying');
+    }
+    if (showNotice) {
+      el.patchNoticeText.textContent = t('patchNoticeText').replace('{v}', v);
+      el.patchRecheckBtn.textContent = t('patchRecheck');
+      el.patchRecheckBtn.disabled = querying || applying;
+      var offline = !!(flow && flow.remoteCheckedAt && flow.remoteOk === false);
+      el.patchRemoteNote.hidden = !offline;
+      el.patchRemoteNote.textContent = offline ? t('patchRecheckOffline') : '';
+    }
+    if (showLegacy && el.patchLegacy) {
+      if (el.patchLegacyTitle) el.patchLegacyTitle.textContent = t('patchLegacyTitle');
+      if (el.patchLegacyText) el.patchLegacyText.textContent = t('patchLegacyText').replace('{v}', v);
+    }
+    if (showSuccess) {
+      el.patchSuccessTitle.textContent = t('patchSuccessTitle');
+      el.patchSuccessMeta.textContent = t('patchSuccessMeta').replace('{v}', v).replace('{backend}', backend) + variantSuffix;
+      el.patchSuccessRestart.textContent = t('patchSuccessRestart');
+    }
+    if (downloading && !ui.patchPollTimer) {
+      ui.patchPollTimer = setInterval(function () {
+        var f = patchFlow();
+        if (disposed || !f || !f.visible || f.phase !== 'downloading') { stopPatchPoll(); return; }
+        refresh();
+      }, 250);
+    } else if (!downloading && ui.patchPollTimer && !applying) {
+      stopPatchPoll();
+    }
   }
   function rendered(node) {
     if (!node) return false;
@@ -334,11 +480,20 @@
     render();
   }
   var RESTORE_UPGRADE_WARNING_MARK = 'UmeFrame was updated';
+  var RESTORE_BINARY_WARNING_MARK = 'UmeFrame binaries were updated';
   function mismatchWarningText(raw) {
     var text = String(raw || '').trim();
     if (!text) return '';
     if (text.indexOf(RESTORE_UPGRADE_WARNING_MARK) !== -1) return t('mismatchRestoreWarning');
+    if (text.indexOf(RESTORE_BINARY_WARNING_MARK) !== -1) return t('mismatchRestoreBinaryWarning');
     return t('restoreWarningPrefix').replace('{w}', text);
+  }
+  function restoreToastText(raw) {
+    var text = String(raw || '').trim();
+    if (!text) return t('restoreDone');
+    if (text.indexOf(RESTORE_UPGRADE_WARNING_MARK) !== -1) return t('mismatchRestoreWarning');
+    if (text.indexOf(RESTORE_BINARY_WARNING_MARK) !== -1) return t('mismatchRestoreBinaryWarning');
+    return text;
   }
   function syncMismatchWarning() {
     if (!el || !el.mismatchRestoreWarning) return;
@@ -651,8 +806,10 @@
     }
     noUme.style.display = installed ? 'none' : '';
     noUme.textContent = installed ? '' : t('umeNotFoundBanner');
-    el.applyBtn.disabled = !installed || safe || lock;
-    el.applyBtn.classList.toggle('needs-backup', !srv.modifiedApplied);
+    var patchReady = patchIsReady();
+    var patchRecovery = patchMismatchRecovery();
+    el.applyBtn.disabled = !installed || (safe && !patchRecovery) || lock || !!ui.patchApplying;
+    el.applyBtn.classList.toggle('needs-backup', (!srv.modifiedApplied && !patchRecovery) || (patchReady && (!safe || patchRecovery) && !lock));
     el.noBackupWarning.classList.toggle('hidden', !!srv.backupExists || !installed || bm);
     el.masterSwitch.disabled = !can || hz90 || safe || lock;
     el.masterSwitch.classList.toggle('on', !!srv.master);
@@ -726,7 +883,7 @@
     });
     el.languageSyncBtn.disabled = !can || srv.lang === srv.umeLang || !!srv.syncingLang || safe || lock;
     el.languageSyncBtn.classList.toggle('ready', can && srv.lang !== srv.umeLang && !srv.syncingLang);
-    el.applyBtn.style.display = (!srv.modifiedApplied || bmContinue) ? '' : 'none';
+    el.applyBtn.style.display = (!srv.modifiedApplied || bmContinue || patchReady) ? '' : 'none';
     if (el.baselineNote) el.baselineNote.classList.toggle('show', bmContinue);
     el.backupWarning.classList.toggle('hidden', !!srv.modifiedApplied);
     el.restoreBtn.disabled = !can || lock || bm;
@@ -776,6 +933,7 @@
     if (el.diagCopyPathBtn) el.diagCopyPathBtn.textContent = ui.diagPathCopied ? t('exportDiagCopied') : t('exportDiagCopyPath');
     syncMismatchWarning();
     syncBackupMissingModal();
+    renderPatchFlow();
 
     if (active && shielding && !ui.tickTimer) ui.tickTimer = setInterval(onTick, 100);
     else if ((!shielding || !active) && ui.tickTimer) stopTick();
@@ -909,6 +1067,15 @@
       safeBar: $('safeBar'), safeBarText: $('safeBarText'), backupMissingBar: $('backupMissingBar'), backupMissingBarText: $('backupMissingBarText'), updateLockHint: $('updateLockHint'),
       backupMissingBackdrop: $('backupMissingBackdrop'), backupMissingNo: $('backupMissingNo'), backupMissingYes: $('backupMissingYes'), backupMissingNeverBtn: $('backupMissingNeverBtn'),
       baselineNote: $('baselineNote'),
+      patchArea: $('patchArea'), patchOffer: $('patchOffer'), patchOfferTitle: $('patchOfferTitle'), patchOfferMeta: $('patchOfferMeta'),
+      patchOfferError: $('patchOfferError'), patchDownloadBtn: $('patchDownloadBtn'),
+      patchProgress: $('patchProgress'), patchProgressTitle: $('patchProgressTitle'), patchProgressSub: $('patchProgressSub'),
+      patchPct: $('patchPct'), patchBar: $('patchBar'), patchStages: $('patchStages'),
+      patchReady: $('patchReady'), patchReadyTitle: $('patchReadyTitle'), patchReadyMeta: $('patchReadyMeta'),
+      patchQuery: $('patchQuery'), patchQueryText: $('patchQueryText'),
+      patchNotice: $('patchNotice'), patchNoticeText: $('patchNoticeText'), patchRemoteNote: $('patchRemoteNote'), patchRecheckBtn: $('patchRecheckBtn'),
+      patchLegacy: $('patchLegacy'), patchLegacyTitle: $('patchLegacyTitle'), patchLegacyText: $('patchLegacyText'),
+      patchSuccess: $('patchSuccess'), patchSuccessTitle: $('patchSuccessTitle'), patchSuccessMeta: $('patchSuccessMeta'), patchSuccessRestart: $('patchSuccessRestart'),
       mismatchBackdrop: $('mismatchBackdrop'), mismatchMain: $('mismatchMain'), mismatchProgress: $('mismatchProgress'), mismatchDone: $('mismatchDone'),
       mismatchRestoreBtn: $('mismatchRestoreBtn'), mismatchDeferBtn: $('mismatchDeferBtn'), mismatchDoneBtn: $('mismatchDoneBtn'),
       mismatchBar: $('mismatchBar'), mismatchBarFill: $('mismatchBarFill'), mismatchRestoreWarning: $('mismatchRestoreWarning'),
@@ -988,7 +1155,7 @@
     });
     el.permOnRight.addEventListener('click', function () { togglePermanentEnable('right'); });
 
-    el.gearBtn.addEventListener('click', function () { el.settingsBackdrop.classList.add('show'); refresh(); });
+    el.gearBtn.addEventListener('click', function () { ui.patchJustApplied = false; el.settingsBackdrop.classList.add('show'); refresh(); });
     el.closeSettings.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
     el.doneBtn.addEventListener('click', function () { el.settingsBackdrop.classList.remove('show'); });
     el.settingsBackdrop.addEventListener('click', function (e) { if (e.target === el.settingsBackdrop) el.settingsBackdrop.classList.remove('show'); });
@@ -1031,13 +1198,65 @@
     });
 
     el.applyBtn.addEventListener('click', function () {
-      if (safeModeActive() || updateLockActive()) return;
+      if (updateLockActive()) return;
+      var patchRecovery = patchMismatchRecovery();
+      if (safeModeActive() && !patchRecovery) return;
       if (srv && srv.umeInstalled === false) { toast(t('umeNotInstalledToast')); return; }
       var bmReapply = !!(srv && srv.backupMissing === true && srv.backupMissingChoice === 'continue');
-      if (!srv || (srv.modifiedApplied && !bmReapply)) return;
+      var patchReady = patchIsReady() && !updateLockActive() && (!safeModeActive() || patchRecovery);
+      if (!srv || (srv.modifiedApplied && !bmReapply && !patchReady)) return;
+      if (ui.patchApplying) return;
+      ui.patchJustApplied = false;
+      ui.patchApplying = patchReady;
+      render();
       act('backup_apply', null, function (err, data) {
-        if (data && data.ok) toast(data.hadBackup ? t('applyBackupOverwrite') : t('applyBackupDone'));
+        ui.patchApplying = false;
+        if (data && data.ok) {
+          var nowHidden = !!(patchReady && data.state && data.state.patchFlow && data.state.patchFlow.visible !== true);
+          if (nowHidden) {
+            ui.patchJustApplied = true;
+            toast(t('patchSuccessTitle'));
+          } else {
+            toast(data.hadBackup ? t('applyBackupOverwrite') : t('applyBackupDone'));
+          }
+        } else if (patchReady) {
+          if (data && data.error) toast(t('patchApplyFailed').replace('{e}', String(data.error)));
+          else if (err) toast(t('netError'));
+        }
+        render();
       });
+    });
+
+    if (el.patchDownloadBtn) el.patchDownloadBtn.addEventListener('click', function () {
+      var flow = patchFlow();
+      if (!flow || flow.visible !== true || flow.phase !== 'offer' || ui.patchApplying || ui.patchQuerying) return;
+      act('patch_download', null, function (err, data) {
+        if (disposed) return;
+        if (err || (data && data.ok === false)) { render(); return; }
+        render();
+      });
+      render();
+    });
+    if (el.patchRecheckBtn) el.patchRecheckBtn.addEventListener('click', function () {
+      if (ui.patchQuerying || ui.patchApplying) return;
+      ui.patchQuerying = true;
+      ui.patchRechecking = true;
+      render();
+      act('patch_check', null, function (err, data) {
+        if (disposed) return;
+        ui.patchQuerying = false;
+        var flow = data && data.state && data.state.patchFlow;
+        if (data && data.ok && flow && flow.visible === true) {
+          if (flow.phase === 'offer') toast(t('patchRecheckFound'));
+          else if (flow.phase === 'no_entry') {
+            if (flow.remoteCheckedAt && flow.remoteOk === false) toast(t('patchRecheckOffline'));
+            else toast(t('patchRecheckStill').replace('{v}', flow.umeVersion || (srv && srv.umeVersion) || '?'));
+          }
+        }
+        ui.patchRechecking = false;
+        render();
+      });
+      render();
     });
 
     el.restoreBtn.addEventListener('click', function () {
@@ -1053,7 +1272,7 @@
       if (updateLockActive()) return;
       el.restoreBackdrop.classList.remove('show');
       act('restore', null, function (err, data) {
-        if (!err && data && data.ok) toast(data.warning || t('restoreDone'));
+        if (!err && data && data.ok) toast(restoreToastText(data.warning));
         else if (!err) toast(t('restoreFailed'));
       });
     });
@@ -1234,7 +1453,7 @@
       closeResidual();
       act('restore_residual', null, function (err, data) {
         if (!err && data && data.ok) {
-          toast(data.warning || t('restoreDone'));
+          toast(restoreToastText(data.warning));
           el.settingsBackdrop.classList.add('show');
         } else {
           el.damagedBackdrop.classList.add('show');
@@ -1780,6 +1999,10 @@
     if (ui.riskTimer) { clearInterval(ui.riskTimer); ui.riskTimer = null; }
     if (ui.bootTimer) { clearTimeout(ui.bootTimer); ui.bootTimer = null; }
     if (ui.uninstallPollTimer) { clearInterval(ui.uninstallPollTimer); ui.uninstallPollTimer = null; }
+    stopPatchPoll();
+    ui.patchApplying = false;
+    ui.patchQuerying = false;
+    ui.patchRechecking = false;
     clearMismatchTimers();
     if (ui.diagTimer) { clearTimeout(ui.diagTimer); ui.diagTimer = null; }
     if (ui.diagPathTimer) { clearTimeout(ui.diagPathTimer); ui.diagPathTimer = null; }

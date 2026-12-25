@@ -9,7 +9,7 @@
   var HEALTH_URL = 'http://127.0.0.1:17872/health';
   var ACTION_URL = 'http://127.0.0.1:17872/api/action';
   var DIAG_DOWNLOAD_URL = 'http://127.0.0.1:17872/api/diagnostics';
-  var VERSION = '0.6.7';
+  var VERSION = '0.7.0-beta.1';
 
   function normLang(tag) {
     var v = String(tag || '').trim().toLowerCase().replace(/_/g, '-');

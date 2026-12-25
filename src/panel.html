@@ -92,6 +92,42 @@
   .settings-bm-bar{margin:14px 0 0;padding:8px 11px;font-size:13px;border-radius:10px;font-weight:600}
   .baseline-note{display:none}
   .baseline-note.show{display:block}
+  /* 0.7 differential patch entry (hidden unless the native handshake mismatches) */
+  .patch-area{margin-top:16px}
+  .patch-card{border-radius:14px;padding:13px 15px;border:1px solid #2b537d;background:#122238}
+  .patch-title{font-size:19px;font-weight:700;color:#ffd479;line-height:1.45}
+  .patch-meta{font-size:14px;color:#9aa8ba;margin-top:6px;line-height:1.45}
+  .patch-error{font-size:14.5px;color:#ff9a9a;margin-top:8px;line-height:1.45;word-break:break-word}
+  .patch-btn{
+    display:block;width:100%;margin-top:12px;height:50px;padding:0 14px;border-radius:12px;
+    border:1px solid #4d94d8;background:linear-gradient(180deg,#2377c9,#195f9f);color:#fff;
+    font-size:19px;font-weight:700;cursor:pointer;transition:filter .15s, background .15s, opacity .15s;
+  }
+  .patch-btn:hover:not(:disabled){filter:brightness(1.12)}
+  .patch-btn:disabled{opacity:.45;cursor:not-allowed}
+  .patch-btn.ghost{background:#172231;border-color:#34445a;color:#cbd7e8}
+  .patch-btn.ghost:hover:not(:disabled){background:#1e2c40;filter:none}
+  .patch-offer{border-color:#7a5a22;background:rgba(224,166,60,.12)}
+  .patch-progress{border-color:#2b537d;background:#122238}
+  .patch-pp-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:17px;font-weight:700;color:#cde7ff;margin-bottom:8px}
+  .patch-pp-head b{color:#9fd2ff;font-variant-numeric:tabular-nums}
+  .patch-track{height:10px;border-radius:8px;background:#0d1724;border:1px solid #24384d;overflow:hidden;margin-top:10px}
+  .patch-track i{display:block;height:100%;width:0;background:linear-gradient(90deg,#1f9cff,#6ac6ff);transition:width .28s ease}
+  .patch-stages{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+  .patch-stages li{font-size:15px;color:#8193a8;display:flex;align-items:center;gap:7px}
+  .patch-stages li::before{content:"○";font-size:12px;color:#5c6d83}
+  .patch-stages li.done{color:#9fd2ff}
+  .patch-stages li.done::before{content:"✓";color:#57d17a}
+  .patch-stages li.active{color:#fff;font-weight:700}
+  .patch-stages li.active::before{content:"◔";color:#66c0f4}
+  .patch-ready-title{font-size:18px;font-weight:700;color:#9fd2ff;line-height:1.45}
+  .patch-query{display:flex;align-items:center;gap:10px;font-size:17px;font-weight:600;color:#cde7ff}
+  .patch-spinner{width:16px;height:16px;border-radius:50%;border:2px solid #2b537d;border-top-color:#66c0f4;animation:patchSpin .8s linear infinite;flex:none}
+  @keyframes patchSpin{to{transform:rotate(360deg)}}
+  .patch-notice{border-color:#7a5a22;background:rgba(224,166,60,.12)}
+  .patch-notice-text{font-size:17px;font-weight:700;color:#ffd479;line-height:1.5}
+  .patch-success{border-color:#2f6b46;background:rgba(87,209,122,.12)}
+  .patch-success-title{font-size:19px;font-weight:800;color:#7ee39b;line-height:1.45}
   /* JS-driven checkbox row (Steam CEF cancels native label/input default activation) */
   .bm-check{display:flex;align-items:center;gap:10px;width:100%;margin:4px 0 16px;padding:7px 8px;border:0;border-radius:10px;background:transparent;color:#cbd7e8;font-family:inherit;font-size:16px;text-align:left;cursor:pointer;transition:background .15s}
   .bm-check:hover{background:rgba(102,192,244,.08)}
@@ -647,6 +683,42 @@
     </div>
     <div class="protection-status" id="protectionStatus"></div>
 
+    <div class="patch-area" id="patchArea" hidden>
+      <div class="patch-card patch-offer" id="patchOffer" hidden>
+        <div class="patch-title" id="patchOfferTitle"></div>
+        <div class="patch-meta" id="patchOfferMeta"></div>
+        <div class="patch-error" id="patchOfferError" hidden></div>
+        <button class="patch-btn primary" id="patchDownloadBtn" type="button"></button>
+      </div>
+      <div class="patch-card patch-progress" id="patchProgress" hidden>
+        <div class="patch-pp-head"><span id="patchProgressTitle"></span><b id="patchPct">0%</b></div>
+        <div class="patch-meta" id="patchProgressSub"></div>
+        <div class="patch-track"><i id="patchBar"></i></div>
+        <ol class="patch-stages" id="patchStages"></ol>
+      </div>
+      <div class="patch-card patch-ready" id="patchReady" hidden>
+        <div class="patch-ready-title" id="patchReadyTitle"></div>
+        <div class="patch-meta" id="patchReadyMeta"></div>
+      </div>
+      <div class="patch-card patch-query" id="patchQuery" hidden>
+        <span class="patch-spinner" aria-hidden="true"></span><span id="patchQueryText"></span>
+      </div>
+      <div class="patch-card patch-notice" id="patchNotice" hidden>
+        <div class="patch-notice-text" id="patchNoticeText"></div>
+        <div class="patch-meta" id="patchRemoteNote" hidden></div>
+        <button class="patch-btn ghost" id="patchRecheckBtn" type="button"></button>
+      </div>
+      <div class="patch-card patch-notice" id="patchLegacy" hidden>
+        <div class="patch-notice-text" id="patchLegacyTitle"></div>
+        <div class="patch-meta" id="patchLegacyText"></div>
+      </div>
+      <div class="patch-card patch-success" id="patchSuccess" hidden>
+        <div class="patch-success-title" id="patchSuccessTitle"></div>
+        <div class="patch-meta" id="patchSuccessMeta"></div>
+        <div class="patch-meta" id="patchSuccessRestart"></div>
+      </div>
+    </div>
+
     <div class="safe-bar small settings-bm-bar" id="backupMissingBar" role="status">
       <span class="safe-ico" aria-hidden="true">⚠</span>
       <span id="backupMissingBarText">备份缺失，还原不可用</span>
@@ -687,7 +759,7 @@
 
     <div class="settings-bottom">
       <button class="diag-small-btn" id="exportDiagBtn" type="button" data-i18n="exportLogs">导出日志</button>
-      <span class="version-note" id="versionNote">v0.6.7 · by 无色之羽</span>
+      <span class="version-note" id="versionNote">v0.7.0-beta.1 · by 无色之羽</span>
     </div>
     <div class="bottom-placeholder" aria-hidden="true"></div>
   </div>

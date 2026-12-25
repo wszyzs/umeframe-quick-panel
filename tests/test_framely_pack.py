@@ -16,7 +16,7 @@ import pack as pack_mod
 class PackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out = ROOT / ".tmp" / "test-pack" / "ume.umeframe-quick-panel-0.6.7.framely"
+        cls.out = ROOT / ".tmp" / "test-pack" / "ume.umeframe-quick-panel-0.7.0-beta.1.framely"
         cls.out.parent.mkdir(parents=True, exist_ok=True)
         cls.path, cls.digest = pack_mod.pack(ROOT / "framely", cls.out)
 
@@ -63,7 +63,12 @@ class PackTests(unittest.TestCase):
         with zipfile.ZipFile(self.path) as zf:
             names = zf.namelist()
         for rel in ("device/fht_qamd.py", "device/fht_qam.js", "device/lang/zh/fht_settings",
-                    "device/lang/zh-Hant/simhei.ttf", "device/fht-qam.service.in", "VERSION", "install.sh"):
+                    "device/lang/zh-Hant/simhei.ttf", "device/fht-qam.service.in", "VERSION", "install.sh",
+                    "device/patch/prebuilt/patch-index.json",
+                    "device/patch/prebuilt/diffs/minty-v1.2.0-arm64-fht-trackerd.bsdiff",
+                    "device/patch/prebuilt/diffs/minty-v1.2.0-arm64-driver_fht.so.bsdiff",
+                    "device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-fht-trackerd.bsdiff",
+                    "device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-driver_fht.so.bsdiff"):
             self.assertIn(rel, names)
         with zipfile.ZipFile(self.path) as zf:
             self.assertEqual(zf.read("device/fht-qam.service.in"),
@@ -89,7 +94,7 @@ class PackTests(unittest.TestCase):
     def test_package_download_url_and_root_manifest_icon(self):
         root_manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(root_manifest["id"], "ume.umeframe-quick-panel")
-        self.assertEqual(root_manifest["version"], "0.6.7")
+        self.assertEqual(root_manifest["version"], "0.7.0-beta.1")
         self.assertEqual(root_manifest["icon"], "icon.png")
         self.assertEqual(root_manifest["files"], {})
         self.assertNotIn("downloadUrl", root_manifest)

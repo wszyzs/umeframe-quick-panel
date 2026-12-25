@@ -13,11 +13,15 @@ Run:  python3 fht_qamd.py [--port 17872] [--no-injector]
 """
 import argparse
 import base64
+import bz2
 import hashlib
+import http.client
+import ipaddress
 import io
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -35,21 +39,25 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.6.7"
-QP_PATCH_VERSION = "0.6.7"
+# Panel package version (may carry a prerelease suffix such as 0.7.0-beta.1).
+# QP_PATCH_VERSION is the independent native-binary handshake version and
+# stays 0.7.0 for the already-built/verified 0.7 patch pairs.
+VERSION = "0.7.0-beta.1"
+QP_PATCH_VERSION = "0.7.0"
 UPDATE_REPO_DEFAULT = "wszyzs/umeframe-quick-panel"
 DEFAULT_PORT = 17872
-# Supported UmeFrame versions. Base 1.2.0, with an optional suffix:
-#   official  https://github.com/zymooll/UmeFrame            -> 1.2.0
-#   NPU fork  https://github.com/wszyzs/UmeFrame-NPU-Temp    -> 1.2.0-cdsp_hmx.6d7162-qp1,
-#                                                               1.2.0-npu, 1.2.0+cdsp_hmx, ...
+# Supported UmeFrame versions/variants. Base 1.2.0, with an optional suffix:
+#   zymooll   https://github.com/zymooll/UmeFrame   (original author, native CDSP HMX NPU)
+#                                                   -> 1.2.0, 1.2.0+cdsp_hmx.182f3b4, ...
+#   minty     https://github.com/Minty245/UmeFrame  (official release v1.2.0, CPU)
+#   retired   wszyzs/UmeFrame-NPU-Temp (deleted)    -> detected as unknown variant, degraded
 COMPATIBLE_VERSION_PATTERN = r"^\s*v?1\.2\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?\s*$"
 COMPATIBLE_VERSION_RE = re.compile(COMPATIBLE_VERSION_PATTERN)
 COMPATIBLE_VERSIONS = {"1.2.0"}
 DEFAULT_COOLDOWN_MS = 5000
 
 # UmeFrame-owned files that this plugin may change (relative to $HOME).
-TRACKED_FILES = [
+LEGACY_TRACKED_FILES = [
     ".config/frame-hand-tracking/handtracking.conf",
     ".config/frame-hand-tracking/driver.txt",
     ".config/frame-hand-tracking/fast_hands",
@@ -57,6 +65,15 @@ TRACKED_FILES = [
     ".local/share/frame-hand-tracking/share/fht_settings/settings.rml",
     ".local/share/frame-hand-tracking/share/fht_settings/fonts/simhei.ttf",
 ]
+# UmeFrame binaries replaced only when a verified binary patch is applied via
+# 「应用修改并备份」 (0.7+). They join the backup/restore/uninstall tracked list
+# so restore naturally reverts the driver + tracker pair.
+BINARY_FILES = [
+    ".local/share/frame-hand-tracking/bin/fht-trackerd",
+    ".local/share/frame-hand-tracking/driver/fht/bin/linuxarm64/driver_fht.so",
+]
+TRACKED_FILES = LEGACY_TRACKED_FILES + BINARY_FILES
+MANIFEST_VERSION = 2
 LANG_FILES = [
     ".local/share/frame-hand-tracking/bin/fht_settings",
     ".local/share/frame-hand-tracking/share/fht_settings/settings.rml",
@@ -64,6 +81,8 @@ LANG_FILES = [
 ]
 CONF_FILES = [rel for rel in TRACKED_FILES if rel not in LANG_FILES]
 RESTORE_UPGRADE_WARNING = "UmeFrame was updated; language/settings files were not rolled back"
+RESTORE_BINARY_UPGRADE_WARNING = "UmeFrame binaries were updated; patched binaries were not rolled back"
+RESTORE_UPGRADE_AND_BINARY_WARNING = "UmeFrame was updated; language/settings files and patched binaries were not rolled back"
 UNINSTALL_NO_BACKUP_WARNING = "No backup found; UmeFrame files were not restored"
 DEFAULT_UNINSTALL_STAGE_DELAY = 0.55
 UNINSTALL_DONE_HOLD = 1.1
@@ -98,6 +117,10 @@ UPDATE_LOCKED_ACTIONS = frozenset({
     "restore", "restore_fresh", "restore_residual",
     "uninstall", "set_update_channel",
 })
+OPERATION_BUSY_ERROR = "Another patch/update/uninstall operation is in progress"
+# Actions that mutate installed files / backup state and must serialise with
+# patch download, self-update install and uninstall through `_ops_lock`.
+OPS_LOCKED_ACTIONS = frozenset({"backup_apply", "restore", "restore_fresh", "restore_residual"})
 UNINSTALL_CONFIG_KEYS = (
     "controllers_with_hands",
     "hand_off_left",
@@ -124,16 +147,363 @@ NOT_INSTALLED_BLOCKED_ACTIONS = frozenset({
     "restore", "restore_fresh", "restore_residual", "open_umeframe",
 })
 
+# Differential patch consumer (0.7+). The index lists bsdiff deltas anchored to
+# pristine binary hashes; builtin entries ship in the panel package under
+# <install_dir>/patch/prebuilt/, remote entries live on the dedicated "patches"
+# GitHub Release (tag `patches`). Download only stages verified patched files in
+# the panel's own directory; UmeFrame files change only on backup_apply.
+PATCH_SCHEMA = 1
+PATCH_MANIFEST_SCHEMA = 1
+PATCH_STAGE_DIRNAME = "patch-stage"
+PATCH_PREBUILT_REL = "patch/prebuilt"
+PATCH_BINARY_NAMES = ("fht-trackerd", "driver_fht.so")
+PATCH_REMOTE_INDEX_FILE = "patch-index-remote.json"
+PATCH_REMOTE_MAX_AGE_MS = 6 * 3600 * 1000
+PATCH_REMOTE_RETRY_SECONDS = 600.0
+PATCH_DOWNLOAD_STEPS = 4
+PATCH_INDEX_URL_DEFAULT = "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/patch-index.json"
+PATCH_NO_ENTRY_ERROR = "no matching patch entry for the installed UmeFrame binaries"
+BSDIFF_MAGIC = b"BSDIFF40"
+# Hard allocation/transfer caps for the differential-patch consumer and the
+# self-update fetcher (defense against a hostile index, redirect or diff).
+PATCH_INDEX_MAX_BYTES = 1024 * 1024
+PATCH_INDEX_MAX_ENTRIES = 128
+PATCH_DIFF_MAX_BYTES = 2 * 1024 * 1024
+PATCH_BINARY_MAX_BYTES = 64 * 1024 * 1024
+BSPATCH_MAX_OUTPUT = 64 * 1024 * 1024
+BSPATCH_MAX_CTRL_BYTES = 8 * 1024 * 1024
+HTTP_JSON_MAX_BYTES = 2 * 1024 * 1024
+UPDATE_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
+# Exact allowlist: an index entry (builtin or remote) may only ever target
+# these two paths inside the detected UmeFrame root.
+PATCH_INSTALL_PATHS = {
+    "fht-trackerd": "bin/fht-trackerd",
+    "driver_fht.so": "driver/fht/bin/linuxarm64/driver_fht.so",
+}
+PATCH_LEGACY_HINT_SHA256 = {
+    # 0.6.7-era (pre-0.7.0 handshake) patched binaries. Live files matching
+    # these were patched by an older panel and have no pristine backup.
+    "7918856862a234e19a8afea7e4d0d52cadac326a3a84ddef7d03fb8e595d4ece": "minty",
+    "b63d149ac09bc9bb8642ca733336151ad79d1b2d8f386540ccea096e1b80c481": "npz",
+    "df411a561c0f542e677cf17efba0f1ac1a3bff84aaef9d74ca5ce967adf389d1": "minty/npz",
+}
+# Upstream variant identity. zymooll/UmeFrame is the original author's repo
+# (native CDSP HMX NPU support); wszyzs/UmeFrame-NPU-Temp is deleted/retired.
+VARIANT_ZYMooLL = "zymooll"
+VARIANT_MINTY = "minty"
+VARIANT_UNKNOWN = "unknown"
+ACTIVE_VARIANTS = (VARIANT_ZYMooLL, VARIANT_MINTY)
+VARIANT_UPSTREAM = {
+    VARIANT_ZYMooLL: "zymooll/UmeFrame",
+    VARIANT_MINTY: "Minty245/UmeFrame",
+}
+RETIRED_VARIANT_ALIASES = frozenset({"npz", "npu-temp", "umeframe-npu-temp"})
+RETIRED_UPSTREAMS = frozenset({"wszyzs/umeframe-npu-temp"})
+ZYMooLL_VERSION_PREFIX = "1.2.0+cdsp_hmx."
+
 log = logging.getLogger("fht-qam")
 
 
 # --------------------------------------------------------------------------- helpers
+def _bsdiff_offt(buf, pos) -> int:
+    """Decode a bsdiff 8-byte off_t (sign-magnitude, high bit of byte 7 = sign)."""
+    if pos + 8 > len(buf):
+        raise ValueError("truncated bsdiff header")
+    raw = buf[pos:pos + 8]
+    value = int.from_bytes(raw[:7], "little") | ((raw[7] & 0x7F) << 56)
+    if raw[7] & 0x80:
+        value = -value
+    return value
+
+
+def _bz2_decompress_bounded(data: bytes, limit: int, label: str) -> bytes:
+    """Decompress bzip2 data while bounding the decompressed output to `limit` bytes."""
+    if limit < 0:
+        raise ValueError("negative decompression limit")
+    out = bytearray()
+    dec = bz2.BZ2Decompressor()
+    pos = 0
+    total = len(data)
+    while True:
+        if dec.eof:
+            if pos >= total:
+                break
+            dec = bz2.BZ2Decompressor()  # concatenated stream
+        if dec.needs_input:
+            if pos >= total:
+                raise ValueError("truncated bzip2 stream in %s block" % label)
+            chunk = data[pos:pos + 65536]
+            pos += len(chunk)
+        else:
+            chunk = b""
+        room = limit + 1 - len(out)
+        part = dec.decompress(chunk, max_length=room)
+        out += part
+        if len(out) > limit:
+            raise ValueError("%s block exceeds %d byte decompressed limit" % (label, limit))
+    return bytes(out)
+
+
+def bspatch(old: bytes, patch: bytes, expected_size=None, max_size: int = BSPATCH_MAX_OUTPUT) -> bytes:
+    """Apply a BSDIFF40 delta (bsdiff / bsdiff4 output) using only the stdlib (bz2).
+
+    Layout: 8-byte magic + three 8-byte off_t values (control len, diff len,
+    new size), then three bzip2 streams: control triples (add, copy, seek),
+    diff bytes (added modulo 256 to old) and extra bytes (copied verbatim).
+
+    The output size is capped (`max_size`, 64 MB default) before any allocation,
+    and when `expected_size` is given the header must match it exactly.
+    """
+    if not isinstance(old, (bytes, bytearray, memoryview)):
+        raise TypeError("old data must be bytes")
+    if not isinstance(patch, (bytes, bytearray, memoryview)):
+        raise TypeError("patch data must be bytes")
+    old = bytes(old)
+    patch = bytes(patch)
+    if not isinstance(max_size, int) or isinstance(max_size, bool) or max_size <= 0:
+        raise ValueError("invalid bsdiff output cap")
+    if len(old) > max_size:
+        raise ValueError("bsdiff input exceeds %d byte limit" % max_size)
+    if len(patch) < 32 or patch[:8] != BSDIFF_MAGIC:
+        raise ValueError("not a BSDIFF40 patch")
+    ctrl_len = _bsdiff_offt(patch, 8)
+    diff_len = _bsdiff_offt(patch, 16)
+    new_size = _bsdiff_offt(patch, 24)
+    if ctrl_len < 0 or diff_len < 0 or new_size < 0:
+        raise ValueError("negative bsdiff header length")
+    if new_size > max_size:
+        raise ValueError("bsdiff output size %d exceeds %d byte limit" % (new_size, max_size))
+    if expected_size is not None:
+        if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size < 0:
+            raise ValueError("invalid expected bsdiff output size")
+        if expected_size > max_size:
+            raise ValueError("expected bsdiff output size %d exceeds %d byte limit" % (expected_size, max_size))
+        if new_size != expected_size:
+            raise ValueError("bsdiff header size %d does not match expected size %d" % (new_size, expected_size))
+    ctrl_end = 32 + ctrl_len
+    diff_end = ctrl_end + diff_len
+    if diff_end > len(patch):
+        raise ValueError("truncated bsdiff payload")
+    ctrl_limit = min(BSPATCH_MAX_CTRL_BYTES, max(64 * 1024, new_size))
+    try:
+        ctrl = _bz2_decompress_bounded(patch[32:ctrl_end], ctrl_limit, "control")
+        diff = _bz2_decompress_bounded(patch[ctrl_end:diff_end], new_size, "diff")
+        extra = _bz2_decompress_bounded(patch[diff_end:], new_size, "extra")
+    except (OSError, EOFError, ValueError) as exc:
+        raise ValueError("corrupt bsdiff block: %s" % exc)
+    old_size = len(old)
+    new = bytearray(new_size)
+    oldpos = newpos = ctrlpos = 0
+    diffpos = extrapos = 0
+    while newpos < new_size:
+        if ctrlpos + 24 > len(ctrl):
+            raise ValueError("truncated bsdiff control block")
+        add_len = _bsdiff_offt(ctrl, ctrlpos)
+        copy_len = _bsdiff_offt(ctrl, ctrlpos + 8)
+        seek_len = _bsdiff_offt(ctrl, ctrlpos + 16)
+        ctrlpos += 24
+        if add_len < 0 or copy_len < 0 or newpos + add_len + copy_len > new_size:
+            raise ValueError("corrupt bsdiff control triple")
+        if diffpos + add_len > len(diff) or extrapos + copy_len > len(extra):
+            raise ValueError("corrupt bsdiff payload length")
+        if add_len:
+            if oldpos < 0 or oldpos + add_len > old_size:
+                raise ValueError("bsdiff add block out of range")
+            seg = diff[diffpos:diffpos + add_len]
+            if any(seg):
+                for i, delta in enumerate(seg):
+                    new[newpos + i] = (old[oldpos + i] + delta) & 0xFF
+            else:
+                new[newpos:newpos + add_len] = old[oldpos:oldpos + add_len]
+            diffpos += add_len
+            oldpos += add_len
+            newpos += add_len
+        if copy_len:
+            new[newpos:newpos + copy_len] = extra[extrapos:extrapos + copy_len]
+            extrapos += copy_len
+            newpos += copy_len
+        oldpos += seek_len
+    return bytes(new)
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 16), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# --------------------------------------------------------------------------- network safety
+def _host_is_local_or_private(host) -> bool:
+    """True for loopback/private/link-local/unspecified/multicast/reserved hosts."""
+    text = str(host or "").strip().strip("[]").rstrip(".").lower()
+    if not text:
+        return True
+    if text == "localhost" or text.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return bool(
+        ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_unspecified
+        or ip.is_multicast or ip.is_reserved
+    )
+
+
+def _validate_http_url(url, allow_private: bool = False) -> str:
+    """Only http(s) URLs to hosts outside loopback/private/link-local ranges are fetched."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("empty URL")
+    text = url.strip()
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError("unsupported URL scheme: %s" % (parts.scheme or "<none>"))
+    host = parts.hostname
+    if not host:
+        raise ValueError("URL has no host")
+    if not allow_private and _host_is_local_or_private(host):
+        raise ValueError("refusing to fetch loopback/private/link-local host: %s" % host)
+    return text
+
+
+class _GuardedHTTPConnection(http.client.HTTPConnection):
+    allow_private = False
+
+    def connect(self):
+        super().connect()
+        self._check_peer()
+
+    def _check_peer(self):
+        if self.allow_private:
+            return
+        try:
+            peer = self.sock.getpeername()[0]
+        except (OSError, AttributeError, IndexError, TypeError):
+            return
+        if _host_is_local_or_private(peer):
+            try:
+                self.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise OSError("refusing connection to loopback/private/link-local address %s" % peer)
+
+
+class _GuardedHTTPSConnection(http.client.HTTPSConnection):
+    allow_private = False
+    _check_peer = _GuardedHTTPConnection._check_peer
+
+    def connect(self):
+        super().connect()
+        self._check_peer()
+
+
+class _GuardedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, allow_private=False):
+        super().__init__()
+        self._allow_private = bool(allow_private)
+
+    def http_open(self, req):
+        conn_cls = _GuardedHTTPConnection
+        if self._allow_private:
+            class _Conn(_GuardedHTTPConnection):
+                allow_private = True
+            conn_cls = _Conn
+        return self.do_open(conn_cls, req)
+
+
+class _GuardedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, allow_private=False):
+        super().__init__()
+        self._allow_private = bool(allow_private)
+
+    def https_open(self, req):
+        conn_cls = _GuardedHTTPSConnection
+        if self._allow_private:
+            class _Conn(_GuardedHTTPSConnection):
+                allow_private = True
+            conn_cls = _Conn
+        return self.do_open(conn_cls, req, context=self._context)
+
+
+class _GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_private=False):
+        super().__init__()
+        self._allow_private = bool(allow_private)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_http_url(newurl, allow_private=self._allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_http(req, timeout=15, allow_private=False):
+    """Open a Request with scheme + private-host + redirect guards."""
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    _validate_http_url(url, allow_private=allow_private)
+    opener = urllib.request.build_opener(
+        _GuardedHTTPHandler(allow_private),
+        _GuardedHTTPSHandler(allow_private),
+        _GuardedRedirectHandler(allow_private),
+    )
+    return opener.open(req, timeout=timeout)
+
+
+def _content_length(resp):
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
+def _read_bounded(resp, max_bytes: int, label: str = "response") -> bytes:
+    """Read a response body while enforcing an upper byte bound."""
+    length = _content_length(resp)
+    if length is not None and length > max_bytes:
+        raise ValueError("%s exceeds %d byte limit (Content-Length %d)" % (label, max_bytes, length))
+    chunks = []
+    got = 0
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        got += len(chunk)
+        if got > max_bytes:
+            raise ValueError("%s exceeds %d byte limit" % (label, max_bytes))
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _norm_posix_rel_path(value):
+    """Return a strictly canonical POSIX relative path, or None when unsafe."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or "\x00" in text or "\\" in text or text.startswith("/") or text.endswith("/"):
+        return None
+    parts = text.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    norm = posixpath.normpath(text)
+    if norm != text or norm in (".", "..") or norm.startswith("../"):
+        return None
+    return norm
+
+
+def _optional_size(value):
+    """Return a non-negative int size, None when absent, or raise ValueError when bogus."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("invalid size")
+    return value
 
 
 def atomic_write_bytes(path: Path, data: bytes, mode=None):
@@ -257,6 +627,30 @@ def parse_version(v):
     if not m:
         return None
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))), m.group(4)
+
+
+def _version_core(value):
+    """Return the X.Y.Z core of a version/tag ('v0.7.0-beta.1' -> '0.7.0'), or None."""
+    parsed = parse_version(value)
+    if not parsed:
+        return None
+    core, _pre = parsed
+    return "%d.%d.%d" % core
+
+
+def _package_version_matches(pkg_ver: str, expected) -> bool:
+    """A package VERSION matches the expected version or its base when expected carries a prerelease tag."""
+    if not isinstance(pkg_ver, str) or not isinstance(expected, str):
+        return False
+    pkg = pkg_ver.strip().lstrip("vV")
+    exp = expected.strip().lstrip("vV")
+    if pkg == exp:
+        return True
+    parsed = parse_version(exp)
+    if parsed and parsed[1] is not None:
+        core = "%d.%d.%d" % parsed[0]
+        return pkg == core
+    return False
 
 
 def is_compatible_version(v) -> bool:
@@ -666,6 +1060,8 @@ def default_state() -> dict:
         "updateError": None,
         "patchSafeMode": False,
         "patchMismatchHandled": False,
+        "patchAppliedEntry": None,
+        "patchAppliedFiles": None,
         "backupMissingChoice": None,
         "backupMissingNeverShow": False,
     }
@@ -699,10 +1095,28 @@ class QuickPanel:
         self._driver_cache = {}
         self._tracker_cache = {}
         self._patch_version_cache = {}
+        self._binary_sha_cache = {}
+        self._builtin_index_cache = (None, None)
+        self._patch_remote_index = None
+        self._patch_remote_loaded = False
+        self._patch_remote_status = None
+        self._patch_remote_attempt = 0.0
+        self._patch_remote_refreshing = False
+        self._stage_cache = {}
+        self._patch_lock = threading.Lock()
+        self._patch_thread = None
+        self._patch_active = False
+        self._patch_cancel = threading.Event()
+        # Single operation lock serialising patch download/apply, restore,
+        # self-update install and uninstall.
+        self._ops_lock = threading.Lock()
+        self._patch_progress = None
+        self._patch_error = None
         self._lang_hashes = {}
         self._update_lock = threading.Lock()
         self._update_phase = None
         self._rollback_replay = False
+        self._variant_cache = None
         self.port = int(os.environ.get("FHT_QAM_PORT", DEFAULT_PORT))
         self._uninstall_progress = None
         self._uninstall_active = False
@@ -750,8 +1164,12 @@ class QuickPanel:
                     st[k] = v if isinstance(v, dict) else None
                 elif k == "streamSuspend":
                     st[k] = v if isinstance(v, dict) else None
+                elif k == "patchAppliedFiles":
+                    st[k] = v if isinstance(v, dict) else None
                 elif k == "findBoost":
                     st[k] = bool(v)
+                elif k == "patchAppliedEntry":
+                    st[k] = v if isinstance(v, str) else None
                 elif k == "backupMissingChoice":
                     st[k] = v if v in ("safe", "continue") else None
         st["lang"] = st["lang"] if st["lang"] in ("en", "zh", "zh-Hant") else "en"
@@ -860,24 +1278,32 @@ class QuickPanel:
             pass
         return ""
 
-    def _http_json(self, url: str):
+    def _http_json(self, url: str, max_bytes: int = HTTP_JSON_MAX_BYTES, allow_private: bool = False):
         req = urllib.request.Request(url, headers={
             "User-Agent": "umeframe-quick-panel/" + self.version(),
             "Accept": "application/vnd.github+json",
         })
-        with urllib.request.urlopen(req, timeout=15) as r:
-            return json.loads(r.read().decode("utf-8"))
+        with _open_http(req, timeout=15, allow_private=allow_private) as r:
+            data = _read_bounded(r, max_bytes, "JSON response")
+        return json.loads(data.decode("utf-8"))
 
-    def _http_get(self, url: str, dest: Path):
+    def _http_get(self, url: str, dest: Path, max_bytes: int = UPDATE_ARCHIVE_MAX_BYTES, allow_private: bool = False):
         req = urllib.request.Request(url, headers={
             "User-Agent": "umeframe-quick-panel/" + self.version(),
             "Accept": "application/octet-stream",
         })
-        with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+        with _open_http(req, timeout=120, allow_private=allow_private) as r, open(dest, "wb") as f:
+            length = _content_length(r)
+            if length is not None and length > max_bytes:
+                raise ValueError("download exceeds %d byte limit (Content-Length %d)" % (max_bytes, length))
+            got = 0
             while True:
                 chunk = r.read(1 << 16)
                 if not chunk:
                     break
+                got += len(chunk)
+                if got > max_bytes:
+                    raise ValueError("download exceeds %d byte limit" % max_bytes)
                 f.write(chunk)
 
     def read_enabled(self) -> bool:
@@ -1095,7 +1521,7 @@ class QuickPanel:
             return 0
         return int(v) if v in ("45", "60", "90") else 0
 
-    def detect_ume_version(self) -> str:
+    def _detect_ume_version_file(self):
         env = os.environ.get("FHT_QAM_UME_VERSION")
         if env:
             return env.strip()
@@ -1105,9 +1531,9 @@ class QuickPanel:
             self.ume_share / "bin" / "UME_VERSION",
             self.ume_share / "src" / "VERSION",
             self.ume_cfg / "ume_version",
-            self.home / "UmeFrame-NPU-Temp" / "VERSION",
-            self.home / "UmeFrame-latest-NPU-ready" / "VERSION",
             self.home / "UmeFrame" / "VERSION",
+            self.home / "UmeFrame-latest-NPU-ready" / "VERSION",
+            self.home / "UmeFrame-NPU-Temp" / "VERSION",
         ):
             try:
                 m = re.search(r"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z][0-9A-Za-z._\-+]*)?", p.read_text(encoding="utf-8", errors="replace"))
@@ -1115,7 +1541,196 @@ class QuickPanel:
                     return m.group(0)
             except Exception:
                 continue
+        return None
+
+    def detect_ume_version(self) -> str:
+        found = self._detect_ume_version_file()
+        if found:
+            return found
+        # zymooll/UmeFrame ships no VERSION file: derive display metadata from
+        # the source checkout's git HEAD when present (pristine sha256 stays the
+        # authoritative gate for patch selection).
+        if self.detect_ume_variant() == VARIANT_ZYMooLL:
+            for src in self._ume_source_candidates():
+                sha = self._git_head_short(src)
+                if sha:
+                    return ZYMooLL_VERSION_PREFIX + sha
         return "unknown"
+
+    def _ume_source_candidates(self):
+        """Likely UmeFrame source checkout locations (git remote / README signals)."""
+        cands = [
+            self.home / "UmeFrame",
+            self.home / "UmeFrame" / "source",
+            self.home / "UmeFrame-latest-NPU-ready",
+            self.home / "UmeFrame-latest-NPU-ready" / "source",
+            self.home / "UmeFrame-NPU-Temp",
+            self.home / "UmeFrame-NPU-Temp" / "source",
+            self.home / "source" / "UmeFrame",
+            self.ume_share / "source",
+            self.ume_share / "src",
+            self.ume_share.parent / "source",
+            self.ume_share.parent / "src",
+        ]
+        out = []
+        seen = set()
+        for c in cands:
+            try:
+                key = str(c)
+            except Exception:  # noqa: BLE001
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if c.is_dir():
+                    out.append(c)
+            except OSError:
+                continue
+        return out
+
+    @staticmethod
+    def _git_head_short(directory: Path):
+        """Return the 7-char git HEAD commit for a checkout, or None."""
+        git_dir = directory / ".git"
+        try:
+            if git_dir.is_file():
+                text = git_dir.read_text(encoding="utf-8", errors="replace").strip()
+                m = re.match(r"gitdir:\s*(.+)", text)
+                if not m:
+                    return None
+                git_dir = (directory / m.group(1).strip()).resolve()
+            head = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
+            if re.fullmatch(r"[0-9a-fA-F]{7,40}", head):
+                return head[:7].lower()
+            m = re.match(r"ref:\s*(\S+)", head)
+            if not m:
+                return None
+            ref = m.group(1)
+            ref_path = git_dir / ref
+            sha = None
+            try:
+                sha = ref_path.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                packed = git_dir / "packed-refs"
+                try:
+                    for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                        line = line.strip()
+                        if not line or line.startswith(("#", "^")):
+                            continue
+                        parts = line.split()
+                        if len(parts) == 2 and parts[1] == ref:
+                            sha = parts[0]
+                            break
+                except OSError:
+                    sha = None
+            if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+                return sha[:7].lower()
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
+    @staticmethod
+    def _normalize_variant(variant=None, upstream=None):
+        """Map index metadata / git remote / README markers to a canonical variant id.
+
+        Returns 'zymooll', 'minty', 'npz' (retired) or None (unknown).
+        """
+        v = str(variant or "").strip().lower()
+        up = str(upstream or "").strip().lower().rstrip("/")
+        for prefix in ("https://github.com/", "http://github.com/", "ssh://git@github.com/",
+                       "git@github.com:", "github.com/"):
+            if up.startswith(prefix):
+                up = up[len(prefix):]
+                break
+        if up.endswith(".git"):
+            up = up[:-4]
+        up = up.strip("/")
+        if v == VARIANT_ZYMooLL or up == "zymooll/umeframe":
+            return VARIANT_ZYMooLL
+        if v in (VARIANT_MINTY, "minty245") or up == "minty245/umeframe":
+            return VARIANT_MINTY
+        if v in RETIRED_VARIANT_ALIASES or up in RETIRED_UPSTREAMS:
+            return "npz"
+        return None
+
+    @staticmethod
+    def _variant_from_source_dir(directory: Path):
+        """Detect variant from a source checkout (git remote, README markers, dir name)."""
+        # 1) git remote URL is the strongest source signal.
+        try:
+            cfg = directory / ".git" / "config"
+            if cfg.is_file():
+                text = cfg.read_text(encoding="utf-8", errors="replace")
+                for m in re.finditer(r"url\s*=\s*(\S+)", text):
+                    got = QuickPanel._normalize_variant(upstream=m.group(1))
+                    if got is not None:
+                        return got
+        except Exception:  # noqa: BLE001
+            pass
+        # 2) README markers (zymooll native NPU branch vs retired NPU-Temp vs Minty).
+        try:
+            readme = directory / "README.md"
+            if readme.is_file():
+                with open(readme, "rb") as fh:
+                    head = fh.read(65536).decode("utf-8", errors="replace")
+                if "UmeFrame-NPU-Temp" in head or "临时构建" in head:
+                    return "npz"
+                low = head.lower()
+                if ("cdsp" in low and ("hmx" in low or "hexagon" in low or "npu" in low)) or "cdsp_hmx" in low:
+                    return VARIANT_ZYMooLL
+                if "minty245/umeframe" in low:
+                    return VARIANT_MINTY
+        except Exception:  # noqa: BLE001
+            pass
+        # 3) checkout directory name (zip extractions / manual clones).
+        name = directory.name.lower()
+        if "npu-temp" in name:
+            return "npz"
+        if "zymooll" in name:
+            return VARIANT_ZYMooLL
+        if "minty" in name:
+            return VARIANT_MINTY
+        return None
+
+    def detect_ume_variant(self, entry=None):
+        """Return the installed UmeFrame variant id: 'zymooll', 'minty' or 'unknown'.
+
+        Old wszyzs/UmeFrame-NPU-Temp installs are retired and degrade to
+        'unknown'. Binary-hash matching wins over source markers; version and
+        variant strings are display metadata only.
+        """
+        try:
+            if isinstance(entry, dict):
+                got = self._normalize_variant(entry.get("variant"), entry.get("upstream"))
+                if got in ACTIVE_VARIANTS:
+                    return got
+            staged = self._valid_staged_patch()
+            if staged is not None:
+                got = self._normalize_variant((staged.get("entry") or {}).get("variant"),
+                                              (staged.get("entry") or {}).get("upstream"))
+                if got in ACTIVE_VARIANTS:
+                    return got
+            sel = self._select_patch_entry()
+            if sel is not None:
+                got = self._normalize_variant(sel["entry"].get("variant"), sel["entry"].get("upstream"))
+                if got in ACTIVE_VARIANTS:
+                    return got
+            applied_id = self.state().get("patchAppliedEntry")
+            if isinstance(applied_id, str) and applied_id:
+                for _source, index in self._patch_index_sources():
+                    for item in index.get("entries", []):
+                        if item.get("id") == applied_id:
+                            got = self._normalize_variant(item.get("variant"), item.get("upstream"))
+                            if got in ACTIVE_VARIANTS:
+                                return got
+            for src in self._ume_source_candidates():
+                got = self._variant_from_source_dir(src)
+                if got in ACTIVE_VARIANTS:
+                    return got
+        except Exception as exc:  # noqa: BLE001
+            log.debug("variant detection failed: %s", exc)
+        return VARIANT_UNKNOWN
 
     def driver_supports_perhand(self) -> bool:
         env = os.environ.get("FHT_QAM_DRIVER_PATH")
@@ -1205,12 +1820,12 @@ class QuickPanel:
         if driver is None and tracker is None:
             return {
                 "patchMismatch": False, "patchExpected": expected, "patchActual": None,
-                "patchStatus": "unpatched",
+                "patchStatus": "unpatched", "patchLegacy": False,
             }
         if driver == expected and tracker == expected:
             return {
                 "patchMismatch": False, "patchExpected": expected, "patchActual": expected,
-                "patchStatus": "ok",
+                "patchStatus": "ok", "patchLegacy": False,
             }
         if driver is not None and tracker is not None and driver == tracker:
             actual = driver
@@ -1218,10 +1833,953 @@ class QuickPanel:
             actual = "mixed"
         else:
             actual = driver if driver is not None else tracker
+        legacy = self._legacy_patch_detected()
         return {
             "patchMismatch": True, "patchExpected": expected, "patchActual": actual or "unknown",
-            "patchStatus": "mismatch",
+            "patchStatus": "legacy" if legacy else "mismatch", "patchLegacy": legacy,
         }
+
+    def _installed_binary_paths(self):
+        paths = []
+        env_driver = os.environ.get("FHT_QAM_DRIVER_PATH")
+        if env_driver:
+            paths.append(Path(env_driver))
+        try:
+            paths.extend(sorted((self.ume_share / "driver").glob("**/driver_fht.so")))
+        except Exception:  # noqa: BLE001
+            pass
+        env_tracker = os.environ.get("FHT_QAM_TRACKER_PATH")
+        paths.append(Path(env_tracker) if env_tracker else self.ume_share / "bin" / "fht-trackerd")
+        return paths
+
+    def _legacy_patch_detected(self) -> bool:
+        """True when live binaries match a known 0.6.7-era patched hash (no pristine backup)."""
+        for p in self._installed_binary_paths():
+            digest = self._patch_sha_cached(p)
+            if digest and digest in PATCH_LEGACY_HINT_SHA256:
+                return True
+        return False
+
+    # ---------------- differential patch consumer (0.7+)
+    def patch_prebuilt_dir(self) -> Path:
+        env = (os.environ.get("FHT_QAM_PATCH_PREBUILT_DIR") or "").strip()
+        if env:
+            return Path(env).expanduser()
+        return self.install_dir / PATCH_PREBUILT_REL
+
+    def patch_stage_dir(self) -> Path:
+        env = (os.environ.get("FHT_QAM_PATCH_STAGE_DIR") or "").strip()
+        if env:
+            return Path(env).expanduser()
+        return self.install_dir / PATCH_STAGE_DIRNAME
+
+    def patch_index_url(self) -> str:
+        """Remote patch index URL. FHT_QAM_PATCH_INDEX_URL overrides; empty disables."""
+        env = os.environ.get("FHT_QAM_PATCH_INDEX_URL")
+        if env is not None:
+            return env.strip()
+        repo = self.update_repo()
+        if repo == UPDATE_REPO_DEFAULT:
+            return PATCH_INDEX_URL_DEFAULT
+        return "https://github.com/%s/releases/download/patches/patch-index.json" % repo
+
+    def _patch_sha_cached(self, path):
+        try:
+            path = Path(path)
+            stamp = self._file_stamp(path)
+        except OSError:
+            return None
+        cached = self._binary_sha_cache.get(path)
+        if cached and cached[0] == stamp:
+            return cached[1]
+        try:
+            digest = sha256_file(path)
+        except OSError:
+            return None
+        self._binary_sha_cache[path] = (stamp, digest)
+        return digest
+
+    @staticmethod
+    def _valid_patch_sha(value) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value.strip().lower()) is not None
+
+    @classmethod
+    def _validate_patch_index(cls, raw):
+        """Return a normalized index dict or None. Unknown/malformed entries are dropped."""
+        if not isinstance(raw, dict) or raw.get("schema") != PATCH_SCHEMA:
+            return None
+        entries = raw.get("entries")
+        if not isinstance(entries, list):
+            return None
+        if len(entries) > PATCH_INDEX_MAX_ENTRIES:
+            return None
+        clean = []
+        seen_ids = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_id = entry.get("id")
+            files = entry.get("files")
+            if not isinstance(entry_id, str) or not entry_id or not isinstance(files, dict):
+                continue
+            if entry_id in seen_ids:
+                continue
+            # Variant gate: zymooll (original author, native CDSP HMX) and minty
+            # stay active; the deleted npz fork and unknown variants are dropped.
+            variant = cls._normalize_variant(entry.get("variant"), entry.get("upstream"))
+            if variant not in ACTIVE_VARIANTS:
+                continue
+            ok = True
+            norm_files = {}
+            for name in PATCH_BINARY_NAMES:
+                f = files.get(name)
+                if not isinstance(f, dict):
+                    ok = False
+                    break
+                install_path = f.get("install_path")
+                norm_path = _norm_posix_rel_path(install_path)
+                if norm_path is None or norm_path != PATCH_INSTALL_PATHS[name]:
+                    # Remote/builtin indexes may only ever target the pinned paths.
+                    ok = False
+                    break
+                pristine = f.get("pristine")
+                patched = f.get("patched")
+                diff = f.get("diff")
+                if not (isinstance(pristine, dict) and isinstance(patched, dict) and isinstance(diff, dict)):
+                    ok = False
+                    break
+                if not (cls._valid_patch_sha(pristine.get("sha256")) and cls._valid_patch_sha(patched.get("sha256")) and cls._valid_patch_sha(diff.get("sha256"))):
+                    ok = False
+                    break
+                try:
+                    pristine_size = _optional_size(pristine.get("size"))
+                    patched_size = _optional_size(patched.get("size"))
+                    diff_size = _optional_size(diff.get("size"))
+                    diff_gzip_size = _optional_size(diff.get("gzip_size"))
+                except ValueError:
+                    ok = False
+                    break
+                if pristine_size is not None and pristine_size > PATCH_BINARY_MAX_BYTES:
+                    ok = False
+                    break
+                if patched_size is not None and patched_size > BSPATCH_MAX_OUTPUT:
+                    ok = False
+                    break
+                if diff_size is not None and diff_size > PATCH_DIFF_MAX_BYTES:
+                    ok = False
+                    break
+                if diff_gzip_size is not None and diff_gzip_size > PATCH_DIFF_MAX_BYTES:
+                    ok = False
+                    break
+                diff_file = diff.get("file")
+                diff_url = diff.get("url")
+                if diff_file is not None and diff_file != "":
+                    diff_file = _norm_posix_rel_path(diff_file)
+                    if diff_file is None:
+                        ok = False
+                        break
+                else:
+                    diff_file = None
+                if diff_url is not None and diff_url != "":
+                    if not isinstance(diff_url, str):
+                        ok = False
+                        break
+                    try:
+                        diff_url = _validate_http_url(diff_url)
+                    except ValueError:
+                        ok = False
+                        break
+                else:
+                    diff_url = None
+                norm_files[name] = {
+                    "install_path": norm_path,
+                    "pristine": {"sha256": pristine["sha256"].strip().lower(), "size": pristine_size},
+                    "patched": {"sha256": patched["sha256"].strip().lower(), "size": patched_size},
+                    "diff": {
+                        "file": diff_file,
+                        "url": diff_url,
+                        "sha256": diff["sha256"].strip().lower(),
+                        "size": diff_size,
+                        "gzip_size": diff_gzip_size,
+                    },
+                }
+            if not ok:
+                continue
+            if len({f["install_path"] for f in norm_files.values()}) != len(PATCH_BINARY_NAMES):
+                continue
+            clean_entry = dict(entry)
+            clean_entry["variant"] = variant
+            upstream = entry.get("upstream")
+            clean_entry["upstream"] = upstream.strip() if isinstance(upstream, str) and upstream.strip() else VARIANT_UPSTREAM[variant]
+            clean_entry["files"] = norm_files
+            clean.append(clean_entry)
+            seen_ids.add(entry_id)
+        out = {"schema": PATCH_SCHEMA, "flavor": raw.get("flavor"), "entries": clean}
+        if isinstance(raw.get("generated"), str):
+            out["generated"] = raw["generated"]
+        return out
+
+    def _load_builtin_index(self):
+        path = self.patch_prebuilt_dir() / "patch-index.json"
+        try:
+            stamp = self._file_stamp(path)
+        except OSError:
+            return None
+        cached = self._builtin_index_cache
+        if cached[0] == stamp:
+            return cached[1]
+        idx = None
+        try:
+            if stamp[2] > PATCH_INDEX_MAX_BYTES:
+                raise ValueError("builtin patch index exceeds %d byte limit" % PATCH_INDEX_MAX_BYTES)
+            idx = self._validate_patch_index(json.loads(path.read_text(encoding="utf-8")))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("builtin patch index unreadable: %s", exc)
+        self._builtin_index_cache = (stamp, idx)
+        return idx
+
+    def _remote_index_cache_file(self) -> Path:
+        return self.qp_cfg / PATCH_REMOTE_INDEX_FILE
+
+    def _load_remote_index(self):
+        if not self._patch_remote_loaded:
+            self._patch_remote_loaded = True
+            try:
+                cache_file = self._remote_index_cache_file()
+                if cache_file.stat().st_size > PATCH_INDEX_MAX_BYTES:
+                    raise ValueError("remote patch index cache exceeds %d byte limit" % PATCH_INDEX_MAX_BYTES)
+                raw = json.loads(cache_file.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                raw = None
+            if isinstance(raw, dict):
+                self._patch_remote_index = self._validate_patch_index(raw.get("index"))
+                status = raw.get("status")
+                if isinstance(status, dict) and self._patch_remote_status is None:
+                    self._patch_remote_status = status
+        return self._patch_remote_index
+
+    def _remote_cache_entry(self):
+        self._load_remote_index()
+        return self._patch_remote_status
+
+    def _save_remote_index(self, index, url, now_ms):
+        doc = {
+            "schema": 1,
+            "fetchedAt": now_ms,
+            "url": url,
+            "status": {"checkedAt": now_ms, "ok": True, "error": None, "url": url, "entries": len(index["entries"])},
+            "index": index,
+        }
+        self._patch_remote_index = index
+        self._patch_remote_loaded = True
+        try:
+            atomic_write_text(self._remote_index_cache_file(), json.dumps(doc, ensure_ascii=False, indent=2), 0o600)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("patch index cache write failed: %s", exc)
+
+    def _refresh_remote_index(self):
+        """Fetch the remote patch index. Network/format failures degrade gracefully."""
+        url = self.patch_index_url()
+        now = int(time.time() * 1000)
+        self._patch_remote_attempt = time.monotonic()
+        if not url:
+            status = {"checkedAt": now, "ok": None, "error": None, "url": None, "disabled": True}
+            self._patch_remote_status = status
+            return status
+        try:
+            raw = self._http_json(url, max_bytes=PATCH_INDEX_MAX_BYTES)
+            index = self._validate_patch_index(raw)
+            if index is None:
+                raise ValueError("invalid patch index schema")
+            self._save_remote_index(index, url, now)
+            status = {"checkedAt": now, "ok": True, "error": None, "url": url, "entries": len(index["entries"])}
+        except Exception as exc:  # noqa: BLE001
+            status = {"checkedAt": now, "ok": False, "error": "%s: %s" % (type(exc).__name__, exc), "url": url}
+            log.info("patch index refresh failed: %s", status["error"])
+        self._patch_remote_status = status
+        return status
+
+    def _maybe_autocheck_remote(self, lock=False):
+        """Background remote index lookup when no builtin entry matches (at most every 10 min)."""
+        if lock or self._patch_remote_refreshing or self._patch_active:
+            return
+        if not self.patch_index_url():
+            return
+        now_mono = time.monotonic()
+        if self._patch_remote_attempt and (now_mono - self._patch_remote_attempt) < PATCH_REMOTE_RETRY_SECONDS:
+            return
+        self._patch_remote_attempt = now_mono
+        self._patch_remote_refreshing = True
+
+        def worker():
+            try:
+                self._refresh_remote_index()
+            finally:
+                self._patch_remote_refreshing = False
+
+        try:
+            threading.Thread(target=worker, daemon=True, name="fht-qam-patch-index").start()
+        except Exception as exc:  # noqa: BLE001
+            self._patch_remote_refreshing = False
+            log.debug("patch index auto-check not started: %s", exc)
+
+    def _patch_index_sources(self):
+        sources = []
+        builtin = self._load_builtin_index()
+        if builtin is not None:
+            sources.append(("builtin", builtin))
+        remote = self._load_remote_index()
+        if remote is not None:
+            sources.append(("remote", remote))
+        return sources
+
+    @staticmethod
+    def _norm_ume_version(value) -> str:
+        text = str(value or "").strip().lower()
+        if text.startswith("v"):
+            text = text[1:]
+        return text
+
+    def _patch_binaries_present(self) -> bool:
+        for rel in BINARY_FILES:
+            try:
+                if not self._rel_to_abs(rel).is_file():
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def _safe_install_target(self, install_path, name=None):
+        """Resolve a pinned binary install path inside the UmeFrame root.
+
+        Rejects unlisted paths and symlink escapes outside the UmeFrame root.
+        """
+        norm = _norm_posix_rel_path(install_path)
+        if norm is None:
+            raise ActionError("unsafe install path in patch metadata", code="patch_bad_path")
+        if name is not None:
+            if norm != PATCH_INSTALL_PATHS.get(name):
+                raise ActionError("install path for %s is not pinned" % name, code="patch_bad_path")
+        elif norm not in PATCH_INSTALL_PATHS.values():
+            raise ActionError("install path is not allowlisted: %s" % norm, code="patch_bad_path")
+        try:
+            root = self.ume_share.resolve()
+        except OSError as exc:
+            raise ActionError("cannot resolve UmeFrame root: %s" % exc, code="patch_bad_path")
+        cur = root
+        for part in norm.split("/"):
+            cur = cur / part
+            try:
+                if cur.is_symlink():
+                    resolved = cur.resolve()
+                    try:
+                        resolved.relative_to(root)
+                    except ValueError:
+                        raise ActionError("symlink escapes UmeFrame root: %s" % norm, code="patch_bad_path")
+            except OSError:
+                continue
+        target = root.joinpath(*norm.split("/"))
+        try:
+            target.resolve().relative_to(root)
+        except (OSError, ValueError):
+            raise ActionError("path escapes UmeFrame root: %s" % norm, code="patch_bad_path")
+        return target
+
+    def _select_patch_entry(self):
+        """Pick the first index entry whose pristine hashes match both installed binaries."""
+        version = self._norm_ume_version(self._detect_ume_version_file() or "unknown")
+        candidates = []
+        for source, index in self._patch_index_sources():
+            for entry in index.get("entries", []):
+                files = entry["files"]
+                variant = self._normalize_variant(entry.get("variant"), entry.get("upstream"))
+                if variant not in ACTIVE_VARIANTS:
+                    continue
+                match = True
+                for name in PATCH_BINARY_NAMES:
+                    f = files[name]
+                    try:
+                        path = self._safe_install_target(f.get("install_path"), name)
+                    except ActionError:
+                        match = False
+                        break
+                    digest = self._patch_sha_cached(path)
+                    if digest is None or digest != f["pristine"]["sha256"]:
+                        match = False
+                        break
+                    size = f["pristine"].get("size")
+                    if isinstance(size, int) and not isinstance(size, bool):
+                        try:
+                            if path.stat().st_size != size:
+                                match = False
+                                break
+                        except OSError:
+                            match = False
+                            break
+                if match:
+                    same_version = self._norm_ume_version(entry.get("version")) == version
+                    candidates.append((source, entry, same_version))
+        if not candidates:
+            return None
+        # builtin entries come first; prefer the entry whose version matches the detected VERSION.
+        candidates.sort(key=lambda item: 0 if item[2] else 1)
+        source, entry, _ = candidates[0]
+        return {"source": source, "entry": entry}
+
+    def _patch_diff_local_path(self, entry, name):
+        diff = entry["files"][name]["diff"]
+        rel = diff.get("file")
+        if not isinstance(rel, str) or not rel:
+            return None
+        cands = [self.patch_prebuilt_dir() / rel]
+        for cand in cands:
+            try:
+                if cand.is_file() and sha256_file(cand) == diff["sha256"]:
+                    return cand
+            except OSError:
+                continue
+        return None
+
+    def _valid_staged_patch(self):
+        """Return the stage manifest only when stage files + installed pristine hashes verify."""
+        stage_dir = self.patch_stage_dir()
+        manifest_path = stage_dir / "stage.json"
+        try:
+            stamp = self._file_stamp(manifest_path)
+        except OSError:
+            return None
+        try:
+            binary_stamps = tuple(
+                self._file_stamp(self._rel_to_abs(rel)) for rel in BINARY_FILES
+            )
+        except OSError:
+            binary_stamps = None
+        cache_key = (stamp, binary_stamps)
+        cached = self._stage_cache.get("valid")
+        if cached and cached[0] == cache_key:
+            return cached[1]
+        result = None
+        try:
+            man = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(man, dict)
+                and man.get("schema") == PATCH_MANIFEST_SCHEMA
+                and isinstance(man.get("entry"), dict)
+                and isinstance(man.get("files"), dict)
+            ):
+                ok = True
+                seen_targets = set()
+                for name in PATCH_BINARY_NAMES:
+                    info = man["files"].get(name)
+                    if not isinstance(info, dict):
+                        ok = False
+                        break
+                    install_path = info.get("install_path")
+                    if install_path != PATCH_INSTALL_PATHS[name]:
+                        ok = False
+                        break
+                    rel = info.get("rel")
+                    if rel != UME_SHARE_REL_PREFIX + PATCH_INSTALL_PATHS[name]:
+                        ok = False
+                        break
+                    if rel in seen_targets:
+                        ok = False
+                        break
+                    seen_targets.add(rel)
+                    try:
+                        live_target = self._safe_install_target(install_path, name)
+                    except ActionError:
+                        ok = False
+                        break
+                    if not (self._valid_patch_sha(info.get("pristineSha256")) and self._valid_patch_sha(info.get("patchedSha256"))):
+                        ok = False
+                        break
+                    if self._patch_sha_cached(live_target) != info["pristineSha256"]:
+                        ok = False
+                        break
+                    staged_file = stage_dir / name
+                    if self._patch_sha_cached(staged_file) != info["patchedSha256"]:
+                        ok = False
+                        break
+                    size = info.get("size")
+                    if isinstance(size, int) and not isinstance(size, bool):
+                        try:
+                            if staged_file.stat().st_size != size:
+                                ok = False
+                                break
+                        except OSError:
+                            ok = False
+                            break
+                if ok:
+                    result = man
+        except Exception:  # noqa: BLE001
+            result = None
+        self._stage_cache = {"valid": (cache_key, result)}
+        return result
+
+    def _clear_patch_stage(self):
+        stage_dir = self.patch_stage_dir()
+        for path in (stage_dir, stage_dir.with_name(stage_dir.name + ".new")):
+            try:
+                if path.exists():
+                    shutil.rmtree(path, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+        self._stage_cache = {}
+
+    def patch_progress(self):
+        prog = self._patch_progress
+        return dict(prog) if isinstance(prog, dict) else None
+
+    def _set_patch_progress(self, phase, pct, step, error=None):
+        with self._lock:
+            prog = {
+                "phase": phase,
+                "pct": max(0, min(100, int(pct))),
+                "step": int(step),
+                "steps": PATCH_DOWNLOAD_STEPS,
+                "error": error,
+            }
+            self._patch_progress = prog
+        return dict(prog)
+
+    def _patch_backend_label(self, version: str) -> str:
+        conf = parse_conf(self._read_text(".config/frame-hand-tracking/handtracking.conf"))
+        backbone = str(conf.get("umetrack_backbone", "")).lower()
+        if backbone.startswith("cdsp") or "cdsp" in str(version).lower() or "+" in str(version):
+            return "NPU"
+        return "CPU"
+
+    def patch_flow_state(self, installed: bool, patch: dict, lock: bool, uninstalling: bool) -> dict:
+        version = self.detect_ume_version()
+        flow = {
+            "visible": False,
+            "phase": "hidden",
+            "umeVersion": version,
+            "backend": self._patch_backend_label(version) if installed else "-",
+            "variant": None,
+            "entryId": None,
+            "entryVersion": None,
+            "entryFlavor": None,
+            "source": None,
+            "diffBytes": None,
+            "staged": False,
+            "downloading": False,
+            "progress": None,
+            "error": None,
+            "remoteCheckedAt": None,
+            "remoteOk": None,
+            "remoteError": None,
+            "stage": None,
+            "canDownload": False,
+            "appliedEntry": None,
+        }
+        status = self._remote_cache_entry()
+        if isinstance(status, dict):
+            flow["remoteCheckedAt"] = status.get("checkedAt")
+            flow["remoteOk"] = status.get("ok")
+            flow["remoteError"] = status.get("error")
+        st = self.state()
+        flow["appliedEntry"] = st.get("patchAppliedEntry")
+        if not installed:
+            return flow
+        flow["variant"] = self.detect_ume_variant()
+        # Hidden whenever the native handshake matches (patched binaries active).
+        if patch.get("patchStatus") == "ok":
+            return flow
+        flow["visible"] = True
+        progress = self.patch_progress()
+        flow["progress"] = progress
+        if self._patch_active:
+            flow["phase"] = "downloading"
+            flow["downloading"] = True
+            flow["canDownload"] = False
+            return flow
+        if patch.get("patchLegacy"):
+            # 0.6.7-era patched binaries with no pristine backup: the user must
+            # reinstall UmeFrame; no in-place delta can match them.
+            flow["phase"] = "legacy"
+            flow["canDownload"] = False
+            return flow
+        staged = self._valid_staged_patch()
+        sel = None if staged else self._select_patch_entry()
+        if staged is not None:
+            entry = staged.get("entry") or {}
+            source = staged.get("source")
+        elif sel is not None:
+            entry = sel["entry"]
+            source = sel["source"]
+        else:
+            entry = None
+            source = None
+        if entry:
+            flow["entryId"] = entry.get("id")
+            flow["entryVersion"] = entry.get("version")
+            flow["variant"] = self._normalize_variant(entry.get("variant"), entry.get("upstream")) or flow["variant"]
+            if flow["umeVersion"] in (None, "", "unknown") and isinstance(entry.get("version"), str) and entry.get("version"):
+                flow["umeVersion"] = entry.get("version")
+            flow["source"] = source
+            flavor = entry.get("flavor")
+            if not flavor:
+                for src, idx in self._patch_index_sources():
+                    if src == source and idx.get("flavor"):
+                        flavor = idx.get("flavor")
+                        break
+            flow["entryFlavor"] = flavor
+            total = 0
+            for name in PATCH_BINARY_NAMES:
+                diff = entry["files"][name]["diff"]
+                size = diff.get("gzip_size")
+                if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                    size = diff.get("size")
+                if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+                    total += size
+            flow["diffBytes"] = total or None
+        if staged is not None:
+            flow["phase"] = "ready"
+            flow["staged"] = True
+            flow["stage"] = {
+                "entryId": staged.get("entryId") or entry.get("id"),
+                "totalBytes": sum(int(staged["files"][n].get("size") or 0) for n in PATCH_BINARY_NAMES if isinstance(staged["files"].get(n), dict)),
+            }
+            return flow
+        flow["error"] = self._patch_error
+        if entry is not None:
+            flow["phase"] = "offer"
+            flow["canDownload"] = not lock and not uninstalling
+            return flow
+        flow["phase"] = "no_entry"
+        if self._patch_binaries_present():
+            self._maybe_autocheck_remote(lock=lock or uninstalling)
+        return flow
+
+    def _patch_action(self, name, payload=None):
+        # Like update actions: keep the control lock free while the network/bsdiff work runs.
+        if not self._patch_lock.acquire(blocking=False):
+            return {"ok": False, "error": "A patch operation is in progress", "state": self.build_state(), "now": int(time.time() * 1000)}
+        try:
+            if self._uninstall_active:
+                raise ActionError("Uninstall is in progress")
+            if not self.ume_installed():
+                raise ActionError(UME_NOT_FOUND_ERROR, code="ume_not_found")
+            if self._update_lock.locked() or self._update_locked():
+                raise ActionError(UPDATE_LOCK_ERROR, code="update_locked")
+            if name == "patch_check":
+                result = self.act_patch_check(payload)
+            else:
+                result = self.act_patch_download(payload)
+            with self._lock:
+                state = self.build_state()
+                return {"ok": True, "state": state, "now": state["now"], **result}
+        except ActionError as exc:
+            out = {"ok": False, "error": str(exc), "state": self.build_state(), "now": int(time.time() * 1000)}
+            if getattr(exc, "code", None):
+                out["errorCode"] = exc.code
+            return out
+        except Exception as exc:  # noqa: BLE001
+            log.exception("patch action %s failed", name)
+            return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc), "state": self.build_state(), "now": int(time.time() * 1000)}
+        finally:
+            self._patch_lock.release()
+
+    def act_patch_check(self, payload=None):
+        status = self._refresh_remote_index()
+        return {"patchCheck": status}
+
+    def act_patch_download(self, payload=None):
+        with self._lock:
+            if self._uninstall_active:
+                raise ActionError("Uninstall is in progress")
+            if self._update_locked():
+                raise ActionError(UPDATE_LOCK_ERROR, code="update_locked")
+            if not self.ume_installed():
+                raise ActionError(UME_NOT_FOUND_ERROR, code="ume_not_found")
+            if self._patch_active:
+                return {"started": False, "patchProgress": self.patch_progress()}
+            staged = self._valid_staged_patch()
+            if staged is not None:
+                return {"started": False, "patchStaged": True, "patchProgress": None}
+            sel = self._select_patch_entry()
+        if sel is None:
+            # No builtin/cached match: refresh the remote index once before giving up.
+            self._refresh_remote_index()
+            with self._lock:
+                sel = self._select_patch_entry()
+        if sel is None:
+            raise ActionError(PATCH_NO_ENTRY_ERROR, code="patch_no_entry")
+        with self._lock:
+            if self._patch_active:
+                return {"started": False, "patchProgress": self.patch_progress()}
+            if not self._ops_lock.acquire(blocking=False):
+                raise ActionError("Another patch/update/uninstall operation is in progress", code="operation_in_progress")
+            self._patch_active = True
+            self._patch_cancel.clear()
+            self._patch_error = None
+            self._patch_progress = {"phase": "download", "pct": 0, "step": 0, "steps": PATCH_DOWNLOAD_STEPS, "error": None}
+            thread = threading.Thread(target=self._run_patch_download, args=(sel,), daemon=True, name="fht-qam-patch-download")
+            self._patch_thread = thread
+            try:
+                thread.start()
+            except Exception:
+                self._patch_active = False
+                self._patch_thread = None
+                self._patch_progress = None
+                self._ops_lock.release()
+                raise
+            progress = self.patch_progress()
+        return {"started": True, "patchProgress": progress}
+
+    def _http_get_with_progress(self, url, dest, expected_size):
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "umeframe-quick-panel/" + self.version(),
+            "Accept": "application/octet-stream",
+        })
+        max_bytes = PATCH_DIFF_MAX_BYTES
+        got = 0
+        with _open_http(req, timeout=60) as resp, open(dest, "wb") as fh:
+            length = _content_length(resp)
+            if length is not None and length > max_bytes:
+                raise ValueError("diff download exceeds %d byte limit (Content-Length %d)" % (max_bytes, length))
+            while True:
+                if self._patch_cancel.is_set() or self._uninstall_active:
+                    raise ActionError("patch download cancelled", code="patch_cancelled")
+                chunk = resp.read(1 << 16)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > max_bytes:
+                    raise ValueError("diff download exceeds %d byte limit" % max_bytes)
+                fh.write(chunk)
+                if isinstance(expected_size, int) and expected_size > 0:
+                    pct = 2 + min(36, int(36 * got / expected_size))
+                    self._set_patch_progress("download", pct, 0)
+
+    def _run_patch_download(self, sel):
+        entry = sel["entry"]
+        source = sel["source"]
+        stage_dir = self.patch_stage_dir()
+        new_stage = stage_dir.with_name(stage_dir.name + ".new")
+        tmp_dir = self.qp_cfg / "patch-download.tmp"
+        error = None
+
+        def _check_cancel():
+            if self._patch_cancel.is_set() or self._uninstall_active:
+                raise ActionError("patch download cancelled", code="patch_cancelled")
+
+        try:
+            _check_cancel()
+            self._set_patch_progress("download", 2, 0)
+            diffs = {}
+            for name in PATCH_BINARY_NAMES:
+                _check_cancel()
+                diff = entry["files"][name]["diff"]
+                local = self._patch_diff_local_path(entry, name)
+                if local is None and entry.get("builtin") is True and diff.get("file"):
+                    try:
+                        shipped = self.patch_prebuilt_dir() / diff["file"]
+                        shipped_present = shipped.is_file()
+                    except OSError:
+                        shipped_present = False
+                    if shipped_present:
+                        # The packaged asset is present but fails its recorded hash: never fall back silently.
+                        raise ActionError("builtin diff checksum mismatch for %s" % name, code="patch_diff_hash")
+                if local is not None:
+                    try:
+                        if local.stat().st_size > PATCH_DIFF_MAX_BYTES:
+                            raise ActionError("diff asset exceeds %d byte limit: %s" % (PATCH_DIFF_MAX_BYTES, name), code="patch_diff_size")
+                    except OSError:
+                        pass
+                    data = local.read_bytes()
+                else:
+                    url = diff.get("url")
+                    if not isinstance(url, str) or not url:
+                        raise ActionError("patch entry has no diff asset for %s" % name, code="patch_no_asset")
+                    want_size = diff.get("size")
+                    if isinstance(want_size, int) and not isinstance(want_size, bool) and want_size > PATCH_DIFF_MAX_BYTES:
+                        raise ActionError("diff asset exceeds %d byte limit: %s" % (PATCH_DIFF_MAX_BYTES, name), code="patch_diff_size")
+                    tmp_dir.mkdir(parents=True, exist_ok=True)
+                    dest = tmp_dir / (re.sub(r"[^A-Za-z0-9._-]", "_", name) + ".bsdiff")
+                    try:
+                        self._http_get_with_progress(url, dest, diff.get("size"))
+                        if dest.stat().st_size > PATCH_DIFF_MAX_BYTES:
+                            raise ActionError("diff download exceeds %d byte limit: %s" % (PATCH_DIFF_MAX_BYTES, name), code="patch_diff_size")
+                        data = dest.read_bytes()
+                    finally:
+                        try:
+                            if dest.exists():
+                                dest.unlink()
+                        except OSError:
+                            pass
+                _check_cancel()
+                if len(data) > PATCH_DIFF_MAX_BYTES:
+                    raise ActionError("diff asset exceeds %d byte limit: %s" % (PATCH_DIFF_MAX_BYTES, name), code="patch_diff_size")
+                if hashlib.sha256(data).hexdigest() != diff["sha256"]:
+                    raise ActionError("diff checksum mismatch for %s" % name, code="patch_diff_hash")
+                want_size = diff.get("size")
+                if isinstance(want_size, int) and not isinstance(want_size, bool) and len(data) != want_size:
+                    raise ActionError("diff size mismatch for %s" % name, code="patch_diff_size")
+                diffs[name] = data
+            self._set_patch_progress("verify_source", 40, 1)
+            old = {}
+            for name in PATCH_BINARY_NAMES:
+                _check_cancel()
+                f = entry["files"][name]
+                rel = UME_SHARE_REL_PREFIX + f["install_path"]
+                path = self._safe_install_target(f.get("install_path"), name)
+                try:
+                    if path.stat().st_size > PATCH_BINARY_MAX_BYTES:
+                        raise ActionError("installed binary exceeds %d byte limit: %s" % (PATCH_BINARY_MAX_BYTES, name), code="patch_pristine_too_large")
+                    data = path.read_bytes()
+                except OSError:
+                    raise ActionError("installed binary missing: %s" % rel, code="patch_pristine_missing")
+                if hashlib.sha256(data).hexdigest() != f["pristine"]["sha256"]:
+                    raise ActionError("installed binary does not match the patch entry: %s" % name, code="patch_pristine_mismatch")
+                want_size = f["pristine"].get("size")
+                if isinstance(want_size, int) and not isinstance(want_size, bool) and len(data) != want_size:
+                    raise ActionError("installed binary size mismatch: %s" % name, code="patch_pristine_mismatch")
+                old[name] = data
+            self._set_patch_progress("bspatch", 50, 2)
+            patched = {}
+            for name in PATCH_BINARY_NAMES:
+                _check_cancel()
+                expected_patched = entry["files"][name]["patched"].get("size")
+                if isinstance(expected_patched, bool) or not isinstance(expected_patched, int):
+                    expected_patched = None
+                try:
+                    patched[name] = bspatch(old[name], diffs[name], expected_size=expected_patched, max_size=BSPATCH_MAX_OUTPUT)
+                except Exception as exc:
+                    raise ActionError("bspatch failed for %s: %s" % (name, exc), code="patch_bspatch_failed")
+            self._set_patch_progress("verify_result", 85, 3)
+            for name in PATCH_BINARY_NAMES:
+                f = entry["files"][name]
+                if hashlib.sha256(patched[name]).hexdigest() != f["patched"]["sha256"]:
+                    raise ActionError("patched binary checksum mismatch: %s" % name, code="patch_result_hash")
+                want_size = f["patched"].get("size")
+                if isinstance(want_size, int) and not isinstance(want_size, bool) and len(patched[name]) != want_size:
+                    raise ActionError("patched binary size mismatch: %s" % name, code="patch_result_size")
+            # Stage only inside the panel's own directory; UmeFrame files stay untouched.
+            _check_cancel()
+            if new_stage.exists():
+                shutil.rmtree(new_stage, ignore_errors=True)
+            new_stage.mkdir(parents=True, exist_ok=True)
+            files = {}
+            for name in PATCH_BINARY_NAMES:
+                _check_cancel()
+                f = entry["files"][name]
+                dest = new_stage / name
+                atomic_write_bytes(dest, patched[name], 0o755)
+                if sha256_file(dest) != f["patched"]["sha256"]:
+                    raise ActionError("staged file checksum mismatch: %s" % name, code="patch_stage_failed")
+                files[name] = {
+                    "rel": UME_SHARE_REL_PREFIX + f["install_path"],
+                    "install_path": f["install_path"],
+                    "pristineSha256": f["pristine"]["sha256"],
+                    "patchedSha256": f["patched"]["sha256"],
+                    "size": len(patched[name]),
+                }
+            manifest = {
+                "schema": PATCH_MANIFEST_SCHEMA,
+                "entryId": entry.get("id"),
+                "source": source,
+                "entry": entry,
+                "files": files,
+                "stagedAt": int(time.time() * 1000),
+            }
+            atomic_write_text(new_stage / "stage.json", json.dumps(manifest, ensure_ascii=False, indent=2), 0o644)
+            # Re-check cancellation right before the staging commit (os.replace).
+            _check_cancel()
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            _check_cancel()
+            os.replace(str(new_stage), str(stage_dir))
+            self._stage_cache = {}
+            self._set_patch_progress("done", 100, PATCH_DOWNLOAD_STEPS)
+            log.info("patch staged: %s (%s)", entry.get("id"), source)
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "code", None) or "patch_failed"
+            error = {"code": code, "message": str(exc)}
+            log.warning("patch download failed: %s", exc)
+            self._patch_error = error
+            try:
+                if new_stage.exists():
+                    shutil.rmtree(new_stage, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+            self._set_patch_progress("error", 0, 0, error=error)
+        finally:
+            try:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+            with self._lock:
+                self._patch_active = False
+                self._patch_thread = None
+                if error is None:
+                    self._patch_progress = None
+            try:
+                self._ops_lock.release()
+            except RuntimeError:
+                pass
+
+    def _apply_staged_patch(self, staged):
+        """Replace the installed binary pair with verified staged files (caller took backup first)."""
+        stage_dir = self.patch_stage_dir()
+        plan = []
+        for name in PATCH_BINARY_NAMES:
+            info = staged["files"][name]
+            install_path = info.get("install_path")
+            if install_path != PATCH_INSTALL_PATHS[name] or info.get("rel") != UME_SHARE_REL_PREFIX + PATCH_INSTALL_PATHS[name]:
+                raise ActionError("staged patch target is not pinned: %s" % name, code="patch_bad_path")
+            target = self._safe_install_target(install_path, name)
+            try:
+                data = (stage_dir / name).read_bytes()
+            except OSError as exc:
+                raise ActionError("staged patch file unreadable: %s (%s)" % (name, exc), code="patch_stage_missing")
+            if hashlib.sha256(data).hexdigest() != info["patchedSha256"]:
+                raise ActionError("staged patch file checksum mismatch: %s" % name, code="patch_stage_hash")
+            size = info.get("size")
+            if isinstance(size, int) and not isinstance(size, bool) and len(data) != size:
+                raise ActionError("staged patch file size mismatch: %s" % name, code="patch_stage_hash")
+            try:
+                live_sha = sha256_file(target)
+            except OSError:
+                raise ActionError("installed binary missing before apply: %s" % name, code="patch_pristine_missing")
+            if live_sha != info["pristineSha256"]:
+                raise ActionError("installed binary changed before apply: %s" % name, code="patch_pristine_mismatch")
+            plan.append({"name": name, "rel": info["rel"], "target": target, "data": data})
+        applied = []
+        try:
+            for item in plan:
+                if self._patch_cancel.is_set() or self._uninstall_active:
+                    raise ActionError("patch apply cancelled", code="patch_cancelled")
+                old_bytes = item["target"].read_bytes()
+                if self._patch_cancel.is_set() or self._uninstall_active:
+                    raise ActionError("patch apply cancelled", code="patch_cancelled")
+                atomic_write_bytes(item["target"], item["data"], 0o755)
+                applied.append((item, old_bytes))
+        except ActionError:
+            for item, old_bytes in reversed(applied):
+                try:
+                    atomic_write_bytes(item["target"], old_bytes, 0o755)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    log.error("patch apply rollback failed for %s: %s", item["name"], rollback_exc)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            for item, old_bytes in reversed(applied):
+                try:
+                    atomic_write_bytes(item["target"], old_bytes, 0o755)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    log.error("patch apply rollback failed for %s: %s", item["name"], rollback_exc)
+            raise ActionError("patch apply failed: %s" % exc, code="patch_apply_failed")
+        result = {}
+        for item in plan:
+            info = staged["files"][item["name"]]
+            result[item["rel"]] = {
+                "name": item["name"],
+                "pristineSha256": info["pristineSha256"],
+                "patchedSha256": info["patchedSha256"],
+            }
+        return result
 
     def _backup_missing(self) -> bool:
         st = self.state()
@@ -1348,9 +2906,15 @@ class QuickPanel:
                 return None
             if e.get("existed") and not (isinstance(e.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", e["sha256"])):
                 return None
-        if sorted(e["rel"] for e in man["files"]) != sorted(TRACKED_FILES):
+        rels = [e["rel"] for e in man["files"]]
+        if len(rels) != len(set(rels)):
             return None
-        return man
+        if set(rels) == set(TRACKED_FILES):
+            return man
+        # 0.6.x manifests tracked configs + language assets only (no binaries).
+        if set(rels) == set(LEGACY_TRACKED_FILES):
+            return man
+        return None
 
     def manifest_valid(self) -> bool:
         man = self._load_manifest()
@@ -1385,7 +2949,7 @@ class QuickPanel:
                 files.append({"rel": rel, "existed": True, "sha256": sha256_file(dst), "size": dst.stat().st_size})
             else:
                 files.append({"rel": rel, "existed": False})
-        man = {"version": 1, "created": int(time.time() * 1000), "files": files, "snapshot": snapshot}
+        man = {"version": MANIFEST_VERSION, "created": int(time.time() * 1000), "files": files, "snapshot": snapshot}
         atomic_write_text(self._manifest_file(), json.dumps(man, ensure_ascii=False, indent=2), 0o600)
         return man
 
@@ -1422,6 +2986,10 @@ class QuickPanel:
         man = self._load_manifest()
         staged = []
         skipped_lang = []
+        skipped_bin = []
+        applied_files = self.state().get("patchAppliedFiles")
+        if not isinstance(applied_files, dict):
+            applied_files = {}
         for e in man["files"]:
             rel = e["rel"]
             target = self._rel_to_abs(rel)
@@ -1437,21 +3005,36 @@ class QuickPanel:
                     return False, None
                 if hashlib.sha256(data).hexdigest() != expected:
                     return False, None
+            live_sha = None
             try:
                 if target.exists() and not target.is_file():
                     log.error("restore target is not a regular file: %s", target)
                     return False, None
                 if existed:
-                    live_matches = target.is_file() and sha256_file(target) == expected
+                    if target.is_file():
+                        live_sha = sha256_file(target)
+                    live_matches = live_sha == expected
                 else:
                     live_matches = not target.exists()
             except OSError as exc:
                 log.error("restore live hash failed for %s: %s", rel, exc)
                 return False, None
             if live_matches:
+                # Already identical to the backup: safe no-op (covers a crash
+                # between persisting the apply intent and writing binaries).
                 continue
             if rel in LANG_FILES:
                 skipped_lang.append(rel)
+                continue
+            if rel in BINARY_FILES:
+                # Only roll back a binary that is still the patched file we installed.
+                info = applied_files.get(rel)
+                patched_sha = info.get("patchedSha256") if isinstance(info, dict) else None
+                if existed and live_sha is not None and patched_sha and live_sha == patched_sha:
+                    staged.append((target, data, 0o755))
+                else:
+                    # The binary changed outside the panel (UmeFrame update): leave it alone.
+                    skipped_bin.append(rel)
                 continue
             if rel not in CONF_FILES:
                 log.error("unexpected tracked restore path: %s", rel)
@@ -1484,12 +3067,22 @@ class QuickPanel:
                         log.error("restore rollback failed for %s: %s", old_target, rollback_exc)
                 return False, None
 
-        if skipped_lang:
-            log.warning(
-                "UmeFrame was updated; language/settings files were not rolled back: %s",
-                ", ".join(skipped_lang),
-            )
-            return True, RESTORE_UPGRADE_WARNING
+        if skipped_lang or skipped_bin:
+            if skipped_lang:
+                log.warning(
+                    "UmeFrame was updated; language/settings files were not rolled back: %s",
+                    ", ".join(skipped_lang),
+                )
+            if skipped_bin:
+                log.warning(
+                    "UmeFrame binaries changed after the patch was applied; not rolled back: %s",
+                    ", ".join(skipped_bin),
+                )
+            if skipped_lang and skipped_bin:
+                return True, RESTORE_UPGRADE_AND_BINARY_WARNING
+            if skipped_lang:
+                return True, RESTORE_UPGRADE_WARNING
+            return True, RESTORE_BINARY_UPGRADE_WARNING
         return True, None
 
     def _backup_live_differs(self) -> bool:
@@ -1634,6 +3227,11 @@ class QuickPanel:
         self.save_state()
 
     # ---------------- marker
+    @staticmethod
+    def _clear_applied_patch_state(st):
+        st["patchAppliedFiles"] = None
+        st["patchAppliedEntry"] = None
+
     def mark(self):
         """Called only after a successful action that changed UmeFrame files."""
         if not self.backup_exists():
@@ -1797,6 +3395,7 @@ class QuickPanel:
             "patchStatus": patch["patchStatus"],
             "patchMismatchHandled": patch_handled,
             "patchSafeMode": patch_safe,
+            "patchFlow": self.patch_flow_state(installed, patch, bool(self._update_locked()), bool(self._uninstall_active)),
             "safeMode": safe_mode,
             "safeModeReason": safe_reason,
             "backupMissing": backup_missing,
@@ -1836,6 +3435,8 @@ class QuickPanel:
         name = payload["action"]
         if name in ("check_update", "update_install"):
             return self._update_action(name, payload)
+        if name in ("patch_check", "patch_download"):
+            return self._patch_action(name, payload)
         if name == "uninstall_progress":
             with self._lock:
                 state = self.build_state()
@@ -1851,7 +3452,10 @@ class QuickPanel:
                 if name in SAFE_MODE_BLOCKED_ACTIONS:
                     reason = self._safe_mode_reason()
                     if reason == "patchMismatch":
-                        raise ActionError(SAFE_MODE_ERROR, code="safe_mode")
+                        # A verified staged patch is the recovery path out of
+                        # patch-mismatch safe mode (applied via backup_apply).
+                        if not (name == "backup_apply" and self._valid_staged_patch() is not None):
+                            raise ActionError(SAFE_MODE_ERROR, code="safe_mode")
                     if reason == "backupMissing":
                         raise ActionError(BACKUP_MISSING_SAFE_ERROR, code="safe_mode")
                 if name in ("uninstall", "set_update_channel") and self._update_lock.locked():
@@ -1859,12 +3463,21 @@ class QuickPanel:
                 fn = getattr(self, "act_" + name, None)
                 if fn is None:
                     return {"ok": False, "error": "unknown action"}
-                res = fn(payload) or {}
-                self.save_state()
-                state = self.build_state()
-                out = {"ok": True, "state": state, "now": state["now"]}
-                out.update(res)
-                return out
+                held_ops = False
+                if name in OPS_LOCKED_ACTIONS:
+                    if not self._ops_lock.acquire(blocking=False):
+                        raise ActionError(OPERATION_BUSY_ERROR, code="operation_in_progress")
+                    held_ops = True
+                try:
+                    res = fn(payload) or {}
+                    self.save_state()
+                    state = self.build_state()
+                    out = {"ok": True, "state": state, "now": state["now"]}
+                    out.update(res)
+                    return out
+                finally:
+                    if held_ops:
+                        self._ops_lock.release()
             except ActionError as exc:
                 out = {"ok": False, "error": str(exc), "state": self.build_state(), "now": int(time.time() * 1000)}
                 if getattr(exc, "code", None):
@@ -1917,30 +3530,72 @@ class QuickPanel:
         self.state()["lang"] = lang
 
     def act_backup_apply(self, payload=None):
-        self._reject_safe_mode()
+        staged = self._valid_staged_patch()
+        # A verified staged patch is the recovery path out of patch-mismatch safe mode.
+        if not (staged is not None and self._safe_mode_reason() == "patchMismatch"):
+            self._reject_safe_mode()
         if not self.ume_installed():
             raise ActionError("UmeFrame is not installed")
         st = self.state()
         had_backup = self.backup_exists()
         ume_lang = self.detect_ume_lang()
         snapshot = self._snapshot_from_state(ume_lang)
+        prev_modified = bool(st.get("modifiedApplied"))
+        prev_snapshot = st.get("backupSnapshot")
+        prev_applied_files = st.get("patchAppliedFiles")
+        prev_applied_entry = st.get("patchAppliedEntry")
         self.capture_backup(snapshot)
+        # Persist the apply intent, expected patched hashes, snapshot and marker
+        # BEFORE any binary is written. A crash mid-apply therefore still leaves
+        # restore/rollback eligibility on disk (restore no-ops files that already
+        # equal the backup and rolls back the ones matching patchedSha256).
         st["backupExists"] = True
         st["modifiedApplied"] = True
         st["backupSnapshot"] = snapshot
+        st["updateRecoveryRequired"] = False
+        st["updateError"] = None
+        if not st.get("backupMissingNeverShow"):
+            st["backupMissingChoice"] = None
+        if staged is not None:
+            st["patchAppliedFiles"] = {
+                UME_SHARE_REL_PREFIX + staged["files"][name]["install_path"]: {
+                    "name": name,
+                    "pristineSha256": staged["files"][name]["pristineSha256"],
+                    "patchedSha256": staged["files"][name]["patchedSha256"],
+                }
+                for name in PATCH_BINARY_NAMES
+            }
+            st["patchAppliedEntry"] = staged.get("entryId")
+        self.save_state()
+        if staged is not None:
+            # Marker + apply intent are on disk before the first binary write.
+            self.mark()
+            try:
+                # Backup (incl. pristine binaries) is on disk before any change.
+                applied_files = self._apply_staged_patch(staged)
+            except Exception:
+                # _apply_staged_patch rolled the binaries back; revert the
+                # pre-registered state so disk and state.json agree again.
+                st["modifiedApplied"] = prev_modified
+                st["backupSnapshot"] = prev_snapshot if self._validate_snapshot(prev_snapshot) else None
+                st["patchAppliedFiles"] = prev_applied_files
+                st["patchAppliedEntry"] = prev_applied_entry
+                self.save_state()
+                if not prev_modified:
+                    self.unmark()
+                raise
+            st["patchAppliedFiles"] = applied_files
+            self.save_state()
+            self._clear_patch_stage()
+            self.save_state()
+            log.info("applied staged patch %s", staged.get("entryId"))
         # first apply: no per-hand flag changes, keep driver keys consistent
         self._apply_side_keys()
         self._apply_tracker_keys()
         st["patchSafeMode"] = False
-        st["updateRecoveryRequired"] = False
-        st["updateError"] = None
-        # A fresh baseline was captured: forget the previous missing-backup
-        # decision so a future missing backup asks again. When the user ticked
-        # "don't show this message again" the choice is kept instead.
-        if not st.get("backupMissingNeverShow"):
-            st["backupMissingChoice"] = None
         if self.patch_info().get("patchMismatch"):
             st["patchMismatchHandled"] = True
+        self.save_state()
         return {"hadBackup": had_backup}
 
     def act_set_master(self, payload):
@@ -2150,10 +3805,16 @@ class QuickPanel:
         # Only the final install needs the control lock. Network waits must not delay Force expiry.
         if not self._update_lock.acquire(blocking=False):
             return {"ok": False, "error": "An update is in progress"}
+        held_ops = False
         try:
             if name == "check_update":
                 result = self.act_check_update()
             else:
+                if self._uninstall_active:
+                    raise ActionError("Uninstall is in progress")
+                if not self._ops_lock.acquire(blocking=False):
+                    raise ActionError(OPERATION_BUSY_ERROR, code="operation_in_progress")
+                held_ops = True
                 result = self.act_update_install(payload)
             with self._lock:
                 if name == "check_update":
@@ -2168,6 +3829,8 @@ class QuickPanel:
                 out["errorCode"] = exc.code
             return out
         finally:
+            if held_ops:
+                self._ops_lock.release()
             self._update_lock.release()
 
     def act_set_update_channel(self, payload):
@@ -2182,36 +3845,76 @@ class QuickPanel:
         st = self.state()
         channel = st.get("updateChannel", "stable")
         repo = self.update_repo()
-        feed_url = self.update_feed()
+        feed_spec = self.update_feed()
+        pinned_tag = None
+        feed_url = ""
+        if feed_spec and feed_spec.lower().startswith("tag:"):
+            # Explicit tag pin in the update-feed file (e.g. "tag:v0.7.0-beta.1"):
+            # resolve that GitHub release regardless of channel/prerelease flags.
+            pinned_tag = feed_spec.split(":", 1)[1].strip()
+            if parse_version(pinned_tag) is None:
+                raise ActionError("update check failed: invalid update tag in feed config: %s" % pinned_tag)
+        else:
+            feed_url = feed_spec
+        if os.environ.get("FHT_QAM_UPDATE_TAG", "").strip() and pinned_tag is None:
+            pinned_tag = os.environ["FHT_QAM_UPDATE_TAG"].strip()
+            if parse_version(pinned_tag) is None:
+                raise ActionError("update check failed: invalid FHT_QAM_UPDATE_TAG: %s" % pinned_tag)
         if feed_url:
             try:
-                feed = self._http_json(feed_url)
+                # The LAN update feed is explicitly user-configured, so private
+                # addresses are allowed for it (unlike GitHub/patch URLs).
+                feed = self._http_json(feed_url, allow_private=True)
             except Exception as exc:  # noqa: BLE001
                 raise ActionError("update check failed: %s" % exc)
             info = {
                 "checkedAt": int(time.time() * 1000), "channel": channel, "repo": repo,
                 "feed": feed_url, "latestVersion": None, "available": False, "url": None,
                 "notes": "", "assetName": None, "downloadUrl": None, "sha256": None, "size": None,
+                "latestTag": None, "prerelease": None,
             }
             entry = None
             if isinstance(feed, dict):
                 chans = feed.get("channels")
                 if isinstance(chans, dict):
                     entry = chans.get(channel)
-                elif feed.get("version") and feed.get("channel", "stable") in (channel, "stable"):
+                elif feed.get("version") or feed.get("tag"):
                     entry = feed
-            if isinstance(entry, dict) and parse_version(str(entry.get("version", ""))) is not None:
-                ver = str(entry["version"]).lstrip("vV")
+                    tag = feed.get("tag") if isinstance(feed.get("tag"), str) else None
+                    entry_channel = feed.get("channel")
+                    if entry_channel not in ("stable", "beta"):
+                        parsed_tag = parse_version(tag) if tag else None
+                        entry_channel = "beta" if (parsed_tag and parsed_tag[1] is not None) else "stable"
+                    # Single-entry feeds default to stable; a prerelease tag requires the beta channel.
+                    if channel == "stable" and entry_channel != "stable":
+                        entry = None
+            if isinstance(entry, dict):
+                tag = entry.get("tag") if isinstance(entry.get("tag"), str) and entry.get("tag").strip() else None
+                raw_ver = entry.get("version")
+                if not isinstance(raw_ver, str) or not raw_ver.strip():
+                    # Only an explicit tag was given: normalize its prerelease suffix
+                    # to the X.Y.Z core as a fallback package version.
+                    raw_ver = _version_core(tag) if tag else None
+                ver = str(raw_ver or "").strip().lstrip("vV")
+                if parse_version(ver) is None:
+                    entry = None
+            if isinstance(entry, dict):
                 info["latestVersion"] = ver
+                if tag:
+                    info["latestTag"] = tag.strip()
+                parsed_ver = parse_version(ver)
+                parsed_tag = parse_version(tag) if tag else None
+                info["prerelease"] = bool((parsed_ver and parsed_ver[1] is not None) or (parsed_tag and parsed_tag[1] is not None))
                 info["notes"] = str(entry.get("notes", ""))[:2000]
                 if version_gt(ver, self.version()):
                     file_name = entry.get("file")
                     dl = entry.get("url") or (urllib.parse.urljoin(feed_url, str(file_name)) if file_name else None)
-                    info["available"] = True
-                    info["assetName"] = file_name or ("umeframe-quick-panel-%s.tar.gz" % ver)
-                    info["downloadUrl"] = dl
-                    info["size"] = entry.get("size")
-                    info["sha256"] = str(entry.get("sha256", "")).strip().lower() or None
+                    if dl:
+                        info["available"] = True
+                        info["assetName"] = file_name or ("umeframe-quick-panel-%s.tar.gz" % ver)
+                        info["downloadUrl"] = dl
+                        info["size"] = entry.get("size")
+                        info["sha256"] = str(entry.get("sha256", "")).strip().lower() or None
             return {"updateInfo": info}
         try:
             rels = self._http_json("https://api.github.com/repos/%s/releases?per_page=30" % repo)
@@ -2220,44 +3923,102 @@ class QuickPanel:
         if not isinstance(rels, list):
             rels = []
         pick = None
-        for r in rels:
-            if not isinstance(r, dict) or r.get("draft"):
-                continue
-            if channel == "stable" and r.get("prerelease"):
-                continue
-            if parse_version(r.get("tag_name", "")) is None:
-                continue
-            if pick is None or version_gt(r.get("tag_name", ""), pick.get("tag_name", "")):
-                pick = r
+        if pinned_tag:
+            want = pinned_tag.strip().lstrip("vV")
+            for r in rels:
+                if not isinstance(r, dict) or r.get("draft"):
+                    continue
+                tag_name = str(r.get("tag_name") or "")
+                if tag_name.lstrip("vV") == want:
+                    pick = r
+                    break
+        else:
+            for r in rels:
+                if not isinstance(r, dict) or r.get("draft"):
+                    continue
+                tag_name = str(r.get("tag_name") or "")
+                parsed_tag = parse_version(tag_name)
+                if not parsed_tag:
+                    continue
+                is_pre = bool(r.get("prerelease")) or parsed_tag[1] is not None
+                # Stable channel skips prereleases; beta includes both (newest by tag wins).
+                if channel == "stable" and is_pre:
+                    continue
+                if pick is None or version_gt(tag_name, pick.get("tag_name", "")):
+                    pick = r
         info = {
             "checkedAt": int(time.time() * 1000), "channel": channel, "repo": repo,
             "latestVersion": None, "available": False, "url": None, "notes": "",
             "assetName": None, "downloadUrl": None, "sha256": None, "size": None,
+            "latestTag": None, "prerelease": None,
         }
         if pick:
-            ver = str(pick.get("tag_name", "")).lstrip("vV")
-            info["latestVersion"] = ver
+            tag_name = str(pick.get("tag_name", ""))
+            tag_norm = tag_name if tag_name.startswith("v") else "v" + tag_name
+            tag_ver = tag_name.lstrip("vV")
+            tag_core = _version_core(tag_name)
             info["url"] = pick.get("html_url")
             info["notes"] = (pick.get("body") or "")[:2000]
+            info["latestTag"] = tag_norm
+            parsed_pick = parse_version(tag_name)
+            info["prerelease"] = bool(pick.get("prerelease")) or bool(parsed_pick and parsed_pick[1] is not None)
             assets = pick.get("assets") or []
-            asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == "umeframe-quick-panel-%s.tar.gz" % ver), None)
-            if asset and version_gt(ver, self.version()):
-                info["available"] = True
-                info["assetName"] = asset.get("name")
-                info["downloadUrl"] = asset.get("browser_download_url")
-                info["size"] = asset.get("size")
+            pkg_ver = None
+            file_name = None
+            sha = None
+            size = None
+            # update.json is authoritative for package version/file/sha256. The release tag
+            # normally equals the package VERSION (v0.7.0-beta.1); mismatched tag/package
+            # scenarios are still tolerated via the fallbacks below.
+            # Fetch failures (offline/404) fall back to tag-derived metadata.
+            uj = next((a for a in assets if isinstance(a, dict) and a.get("name") == "update.json"), None)
+            if uj and isinstance(uj.get("browser_download_url"), str) and uj.get("browser_download_url"):
+                try:
+                    meta = self._http_json(uj["browser_download_url"])
+                except Exception:  # noqa: BLE001
+                    meta = None
+                if isinstance(meta, dict):
+                    mver = str(meta.get("version") or "").strip().lstrip("vV")
+                    if parse_version(mver) is not None:
+                        pkg_ver = mver
+                    mfile = meta.get("file")
+                    if isinstance(mfile, str) and mfile and "/" not in mfile and "\\" not in mfile:
+                        file_name = mfile
+                    msha = str(meta.get("sha256") or "").strip().lower()
+                    if re.fullmatch(r"[0-9a-f]{64}", msha):
+                        sha = msha
+                    msize = meta.get("size")
+                    if isinstance(msize, int) and not isinstance(msize, bool) and msize > 0:
+                        size = msize
+            if pkg_ver is None:
+                # Legacy layout: asset named after the tag version; otherwise fall back to
+                # the tag's prerelease-normalized core version (v0.7.0-beta.1 -> 0.7.0).
+                legacy_name = "umeframe-quick-panel-%s.tar.gz" % tag_ver
+                if any(isinstance(a, dict) and a.get("name") == legacy_name for a in assets):
+                    pkg_ver = tag_ver
+                else:
+                    pkg_ver = tag_core
+            if file_name is None:
+                file_name = "umeframe-quick-panel-%s.tar.gz" % pkg_ver
+            asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == file_name), None)
+            if asset is None and pkg_ver != tag_ver:
+                asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == "umeframe-quick-panel-%s.tar.gz" % tag_ver), None)
+            if asset is not None:
+                dl = asset.get("browser_download_url")
+                if isinstance(dl, str) and dl:
+                    info["downloadUrl"] = dl
+                asz = asset.get("size")
+                if size is None and isinstance(asz, int) and not isinstance(asz, bool) and asz > 0:
+                    size = asz
                 digest = asset.get("digest") or ""
-                if isinstance(digest, str) and digest.startswith("sha256:"):
-                    info["sha256"] = digest.split(":", 1)[1].strip().lower()
-                if not info["sha256"]:
-                    uj = next((a for a in assets if isinstance(a, dict) and a.get("name") == "update.json"), None)
-                    if uj and uj.get("browser_download_url"):
-                        try:
-                            meta = self._http_json(uj["browser_download_url"])
-                            if isinstance(meta, dict) and isinstance(meta.get("sha256"), str):
-                                info["sha256"] = meta["sha256"].strip().lower()
-                        except Exception:
-                            pass
+                if not sha and isinstance(digest, str) and digest.startswith("sha256:"):
+                    sha = digest.split(":", 1)[1].strip().lower() or None
+            info["latestVersion"] = pkg_ver
+            info["size"] = size
+            info["sha256"] = sha
+            if info["downloadUrl"] and pkg_ver and version_gt(pkg_ver, self.version()):
+                info["available"] = True
+                info["assetName"] = file_name
         return {"updateInfo": info}
 
     def act_update_install(self, payload=None):
@@ -2283,9 +4044,18 @@ class QuickPanel:
         work.mkdir(parents=True, exist_ok=True)
         archive = work / "pkg.tar.gz"
         extract = work / "x"
+        allow_private = False
+        feed_url = info.get("feed")
+        if isinstance(feed_url, str) and feed_url.strip():
+            try:
+                feed_host = urllib.parse.urlsplit(feed_url).hostname
+                dl_host = urllib.parse.urlsplit(str(info["downloadUrl"])).hostname
+                allow_private = bool(feed_host and feed_host == dl_host)
+            except Exception:  # noqa: BLE001
+                allow_private = False
         try:
             try:
-                self._http_get(info["downloadUrl"], archive)
+                self._http_get(info["downloadUrl"], archive, allow_private=allow_private)
             except Exception as exc:  # noqa: BLE001
                 raise ActionError("download failed: %s" % exc)
             if sha256_file(archive) != want_sig:
@@ -2315,7 +4085,7 @@ class QuickPanel:
                 pkg_ver = (extract / "VERSION").read_text(encoding="utf-8").strip()
             except (OSError, UnicodeError) as exc:
                 raise ActionError("missing or unreadable package version") from exc
-            if pkg_ver != ver:
+            if parse_version(pkg_ver) is None or not _package_version_matches(pkg_ver, ver):
                 raise ActionError("package version mismatch")
             if not force_update and not version_gt(pkg_ver, current_ver):
                 raise ActionError("update package %s is not newer than installed %s; refusing downgrade" % (pkg_ver, current_ver))
@@ -2335,6 +4105,7 @@ class QuickPanel:
                         st["updateReplayPending"] = False
                         self.save_state()
                         raise ActionError("pre-update restore failed")
+                    self._clear_applied_patch_state(st)
                     restored_for_update = True
                 self._update_phase = "installing"
                 try:
@@ -2388,12 +4159,16 @@ class QuickPanel:
         names = ["fht_qamd.py", "fht_qam.js"]
         if (src_dev / "lang").is_dir():
             names.append("lang")
+        if (src_dev / "patch" / "prebuilt" / "patch-index.json").is_file():
+            names.append("patch")
         names.append("VERSION")
         with tempfile.TemporaryDirectory(dir=self.install_dir, prefix=".update-") as tmp:
             stage = Path(tmp)
             for name in names:
                 if name == "lang":
                     shutil.copytree(src_dev / name, stage / name)
+                elif name == "patch":
+                    shutil.copytree(src_dev / "patch" / "prebuilt", stage / name / "prebuilt")
                 elif name == "VERSION":
                     atomic_write_text(stage / name, pkg_ver + "\n")
                 else:
@@ -2401,13 +4176,15 @@ class QuickPanel:
             replaced = []
             try:
                 for name in names:
+                    if self._uninstall_active:
+                        raise ActionError("Uninstall is in progress", code="uninstall_active")
                     target = self.install_dir / name
                     old = stage / (name + ".prev")
                     if target.exists():
                         os.replace(target, old)
                     replaced.append((target, old))
                     os.replace(stage / name, target)
-            except OSError:
+            except BaseException:
                 for target, old in reversed(replaced):
                     if target.exists():
                         os.replace(target, stage / target.name)
@@ -2441,6 +4218,7 @@ class QuickPanel:
         st["umeframeHz"] = snap["umeframeHz"]
         st["backupSnapshot"] = snap
         st["patchSafeMode"] = False
+        self._clear_applied_patch_state(st)
         st["updateRecoveryRequired"] = False
         st["updateError"] = None
         if patch_mismatch:
@@ -2495,6 +4273,7 @@ class QuickPanel:
         self._clear_force()
         st["streamSuspend"] = None
         st["patchSafeMode"] = False
+        self._clear_applied_patch_state(st)
         st["updateRecoveryRequired"] = False
         st["updateError"] = None
         if self.patch_info().get("patchMismatch"):
@@ -2515,11 +4294,23 @@ class QuickPanel:
         if not self._update_lock.acquire(blocking=False):
             raise ActionError("An update or uninstall is in progress")
         self._uninstall_active = True
+        # Ask an in-flight patch download thread to stop; the uninstall thread
+        # joins it before touching the install tree or restoring files.
+        self._patch_cancel.set()
         self._set_uninstall_progress("stopping_injector", 10, "Stopping injector and removing tab")
         thread = threading.Thread(target=self._run_uninstall, daemon=True, name="fht-qam-uninstall")
         self._uninstall_thread = thread
         thread.start()
         return {"started": True, "uninstallProgress": self.uninstall_progress()}
+
+    def _cancel_and_join_patch(self, timeout=15.0):
+        """Cancel an in-flight patch download and wait for its thread to exit."""
+        self._patch_cancel.set()
+        thread = self._patch_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout)))
+            return not thread.is_alive()
+        return True
 
     def _uninstall_delay(self):
         delay = float(getattr(self, "uninstall_stage_delay", 0.0) or 0.0)
@@ -2542,8 +4333,17 @@ class QuickPanel:
     def _run_uninstall(self):
         warning = None
         pct = 10
+        ops_held = False
         try:
             self._uninstall_delay()
+            # Cancel + join any active patch download, then take the single
+            # operation lock before restoring files or deleting the install tree.
+            if not self._cancel_and_join_patch(timeout=15.0):
+                raise ActionError("patch download did not stop; uninstall aborted")
+            if not self._ops_lock.acquire(blocking=True, timeout=10.0):
+                raise ActionError("another operation is still in progress; uninstall aborted")
+            ops_held = True
+            self._clear_patch_stage()
 
             pct = 40
             self._set_uninstall_progress("restoring_files", pct, "Restoring files from backup")
@@ -2564,6 +4364,7 @@ class QuickPanel:
                         st = self.state()
                         st["modifiedApplied"] = False
                         st["streamSuspend"] = None
+                        self._clear_applied_patch_state(st)
                         self._clear_force()
                         self.save_state()
                 elif not self.manifest_valid():
@@ -2576,6 +4377,7 @@ class QuickPanel:
                         st = self.state()
                         st["modifiedApplied"] = False
                         st["streamSuspend"] = None
+                        self._clear_applied_patch_state(st)
                         self._clear_force()
                         self.save_state()
 
@@ -2612,6 +4414,11 @@ class QuickPanel:
             log.warning("uninstall failed: %s", message)
             self._set_uninstall_progress("error", pct, message, done=True, error=message)
         finally:
+            if ops_held:
+                try:
+                    self._ops_lock.release()
+                except RuntimeError:
+                    pass
             with self._lock:
                 self._uninstall_active = False
                 self._uninstall_thread = None

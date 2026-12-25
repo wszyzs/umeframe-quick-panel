@@ -39,6 +39,11 @@ cp "$DEVICE/fht_qam.js" "$INSTALL_DIR/fht_qam.js"
 [ -f "$SRC_DIR/VERSION" ] && cp "$SRC_DIR/VERSION" "$INSTALL_DIR/VERSION" || true
 rm -rf "$INSTALL_DIR/lang"
 cp -a "$DEVICE/lang" "$INSTALL_DIR/lang"
+if [ -d "$DEVICE/patch/prebuilt" ]; then
+    rm -rf "$INSTALL_DIR/patch"
+    mkdir -p "$INSTALL_DIR/patch"
+    cp -a "$DEVICE/patch/prebuilt" "$INSTALL_DIR/patch/prebuilt"
+fi
 chmod 755 "$INSTALL_DIR/fht_qamd.py"
 
 echo "[2/5] Installing user service"

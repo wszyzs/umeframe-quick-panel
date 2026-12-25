@@ -4,8 +4,16 @@
 Token: env GH_TOKEN, or a file path in env GH_TOKEN_FILE.
 Needs `dist/` from tools/make_release.py.
 
-  python3 tools/publish.py [--prerelease] [--owner OWNER] [--expected-head SHA]
+  python3 tools/publish.py [--tag TAG] [--notes FILE] [--prerelease]
+                              [--owner OWNER] [--expected-head SHA]
                               [--prepared] [--dry-run]
+
+The release tag defaults to "v" + VERSION and must match it (e.g. VERSION
+0.7.0-beta.1 -> tag v0.7.0-beta.1). --tag confirms/selects that tag and
+--notes selects the release notes file (default: RELEASE_NOTES_<tag>.md).
+Asset names and update.json "version" always follow VERSION. A tag containing
+"-" is published as prerelease=true. Without --prepared, the dist is rebuilt
+with the channel derived from the tag before validation.
 """
 import base64
 import hashlib
@@ -132,6 +140,11 @@ def expected_release_files():
     for p in sorted(lang.rglob("*")):
         if p.is_file():
             files.append(str(p.relative_to(ROOT)).replace("\\", "/"))
+    prebuilt = ROOT / "device" / "patch" / "prebuilt"
+    if prebuilt.is_dir():
+        for p in sorted(prebuilt.rglob("*")):
+            if p.is_file():
+                files.append(str(p.relative_to(ROOT)).replace("\\", "/"))
     return files
 
 
@@ -187,7 +200,44 @@ def validate_prepared():
     return ver
 
 
-def set_update_repo(owner):
+def resolve_tag():
+    """Return (tag, explicit): --tag or default 'v' + VERSION; the tag must match VERSION exactly."""
+    ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    raw = get_arg("--tag")
+    explicit = raw is not None
+    tag = raw.strip() if explicit else ("v" + ver)
+    if not tag:
+        raise SystemExit("empty --tag")
+    if not tag.startswith("v"):
+        tag = "v" + tag
+    if not re.fullmatch(r"v[0-9A-Za-z][0-9A-Za-z._+-]*", tag):
+        raise SystemExit("invalid release tag: %s" % tag)
+    if tag[1:] != ver:
+        raise SystemExit("release tag %s does not match package VERSION %s (use --tag v%s or update VERSION)" % (tag, ver, ver))
+    return tag, explicit
+
+
+def resolve_notes(tag, explicit_arg=None):
+    """Return the release notes Path, or None to fall back to the default body."""
+    if explicit_arg:
+        p = Path(explicit_arg)
+        if not p.is_absolute():
+            p = ROOT / p
+        if not p.is_file():
+            raise SystemExit("release notes file not found: %s" % explicit_arg)
+        return p
+    p = ROOT / ("RELEASE_NOTES_%s.md" % tag)
+    return p if p.is_file() else None
+
+
+def update_channel_of_dist():
+    try:
+        return json.loads((ROOT / "dist" / "update.json").read_text(encoding="utf-8")).get("channel")
+    except Exception:
+        return None
+
+
+def set_update_repo(owner, channel=None):
     """Point the daemon's default update repo at the publishing account, then rebuild dist/."""
     p = ROOT / "device" / "fht_qamd.py"
     s = p.read_text(encoding="utf-8")
@@ -195,7 +245,10 @@ def set_update_repo(owner):
     if new != s:
         p.write_text(new, encoding="utf-8", newline="\n")
         print("UPDATE_REPO_DEFAULT ->", owner + "/" + REPO)
-    subprocess.check_call([sys.executable, str(ROOT / "tools" / "make_release.py")], cwd=str(ROOT))
+    cmd = [sys.executable, str(ROOT / "tools" / "make_release.py")]
+    if channel:
+        cmd += ["--channel", channel]
+    subprocess.check_call(cmd, cwd=str(ROOT))
 
 
 def ensure_repo(owner):
@@ -203,7 +256,7 @@ def ensure_repo(owner):
     return info
 
 
-def push_tree(owner, files, expected_head=None):
+def push_tree(owner, files, expected_head=None, tag=None):
     base = "%s/repos/%s/%s" % (API, owner, REPO)
     _, repo_info = req("GET", base)
     default_branch = repo_info.get("default_branch") or "main"
@@ -243,16 +296,16 @@ def push_tree(owner, files, expected_head=None):
     if not tree_res.get("sha"):
         raise SystemExit("create tree response missing sha")
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    commit_payload = {"message": "Release v%s: UmeFrame Quick Panel" % ver, "tree": tree_res["sha"], "parents": [parent]}
+    commit_payload = {"message": "Release %s: UmeFrame Quick Panel" % (tag or ("v" + ver)), "tree": tree_res["sha"], "parents": [parent]}
     _, commit_res = req("POST", base + "/git/commits", commit_payload)
     req("PATCH", "%s/git/refs/heads/%s" % (base, default_branch), {"sha": commit_res["sha"], "force": False})
     return default_branch, commit_res["sha"]
 
 
-def ensure_tag_absent(owner):
+def ensure_tag_absent(owner, tag=None):
     base = "%s/repos/%s/%s" % (API, owner, REPO)
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    tag = "v" + ver
+    tag = tag or ("v" + ver)
     try:
         req("GET", "%s/git/ref/tags/%s" % (base, tag))
     except RuntimeError as exc:
@@ -265,24 +318,30 @@ def ensure_tag_absent(owner):
         raise SystemExit("release for %s already exists" % tag)
 
 
-def ensure_release(owner, commit_sha, prerelease):
+def ensure_release(owner, commit_sha, prerelease, tag=None, notes_path=None):
     base = "%s/repos/%s/%s" % (API, owner, REPO)
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    tag = "v" + ver
+    tag = tag or ("v" + ver)
     title = "UmeFrame Quick Panel " + tag
-    notes_file = ROOT / ("RELEASE_NOTES_%s.md" % tag)
-    if notes_file.is_file():
-        body = notes_file.read_text(encoding="utf-8")
+    if notes_path is not None and Path(notes_path).is_file():
+        body = Path(notes_path).read_text(encoding="utf-8")
     else:
         body = _default_body(ver)
-    ensure_tag_absent(owner)
+    ensure_tag_absent(owner, tag)
     rel = req("POST", base + "/releases", {
         "tag_name": tag, "target_commitish": commit_sha, "name": title, "body": body,
         "draft": True, "prerelease": bool(prerelease),
     })[1]
     dist = ROOT / "dist"
-    assets = ["umeframe-quick-panel-%s.tar.gz" % ver, "update.json", "SHA256SUMS"]
-    out = {"release": None, "tag": tag, "assets": []}
+    assets = [
+        "umeframe-quick-panel-%s.tar.gz" % ver,
+        "ume.umeframe-quick-panel-%s.framely" % ver,
+        "update.json",
+        "release.json",
+        "SHA256SUMS",
+        "ume.umeframe-quick-panel-%s-icon.png" % ver,
+    ]
+    out = {"release": None, "tag": tag, "prerelease": bool(prerelease), "assets": []}
     for name in assets:
         p = dist / name
         if not p.is_file():
@@ -310,12 +369,15 @@ def _default_body(ver):
         "UmeFrame Quick Panel %s\n\n"
         "QAM tab injected into SteamVR GamepadUI (`valve.steam.gamepadui.barpopup`), user-level service, no sudo.\n\n"
         "### Supported UmeFrame versions\n\n"
-        "- Official UmeFrame: https://github.com/zymooll/UmeFrame — bundle `VERSION` is **`v1.2.0`** (base version 1.2.0).\n"
-        "- NPU fork: https://github.com/wszyzs/UmeFrame-NPU-Temp — `VERSION` is **`1.2.0+cdsp_hmx.6d7162`**, current tag **`v1.2.0-cdsp_hmx.6d7162-qp1`**; "
-        "any **1.2.0 + suffix** (`-xxx` or `+xxx`, NPU enabled) build is supported too, e.g. `1.2.0-npu`, `1.2.0+cdsp_hmx`.\n"
+        "- zymooll/UmeFrame (original author, main branch, native CDSP HMX NPU + automatic CPU ncnn_fp16 fallback): "
+        "https://github.com/zymooll/UmeFrame — source-only via the official `frame_install.sh`; no `VERSION` file, so the panel "
+        "shows `unknown` (normal) or a commit-anchored display version such as `1.2.0+cdsp_hmx.182f3b4` when `.git` is present.\n"
+        "- Minty245/UmeFrame official latest release (`v1.2.0`): https://github.com/Minty245/UmeFrame.\n"
+        "- wszyzs/UmeFrame-NPU-Temp is retired (repository deleted); old NPU-Temp installs degrade as an unknown variant.\n"
         "- Compatibility is matched with the regex `^\\s*v?1\\.2\\.0(?:[-+][0-9A-Za-z][0-9A-Za-z._\\-+]*)?\\s*$` "
-        "(anything else shows the “incompatible UmeFrame version” prompt, which can be force-enabled or silenced).\n"
-        "- This applies to both CPU (ncnn/onnx) and NPU (cdsp_hmx) backends; no separate build is needed for NPU.\n\n"
+        "(`unknown` counts as compatible; anything else shows the “incompatible UmeFrame version” prompt, which can be force-enabled or silenced).\n"
+        "- Differential patches are anchored to pristine binary SHA-256 hashes, so CPU (Minty245) and NPU (zymooll) builds "
+        "are matched exactly; the `patches` Release index also records `frame-native` flavor entries alongside CI/builtin entries.\n\n"
         "- Update channels: **stable** = releases without pre-release flag; **beta** = releases marked pre-release (tag like `vX.Y.Z-beta.N`).\n"
         "- In the panel: Settings → Update channel → Stable/Beta → Update. The daemon checks GitHub Releases, downloads the tarball, verifies SHA-256 and replaces its own files.\n\n"
         "\n\nGuided by GPT-6.3 Astra; built jointly by Qwen 4 Max, Dafeiyu v4.1 Flash 1214, and GLM-5.3; I was just staring blankly at the computer.\n\n"
@@ -333,17 +395,36 @@ def get_arg(flag):
 
 
 def main():
-    prerelease = "--prerelease" in sys.argv
     prepared = "--prepared" in sys.argv
     dry_run = "--dry-run" in sys.argv
     owner = get_arg("--owner") or DEFAULT_OWNER
     expected_head = get_arg("--expected-head")
+    tag, explicit_tag = resolve_tag()
+    prerelease = ("--prerelease" in sys.argv) or ("-" in tag[1:])
+    notes_path = resolve_notes(tag, get_arg("--notes"))
+    expected_channel = "beta" if prerelease else "stable"
     print("owner:", owner, "repo:", REPO)
+    print("tag:", tag, "(explicit)" if explicit_tag else "(derived from VERSION)")
+    print("prerelease:", bool(prerelease))
+    print("notes:", notes_path.name if notes_path is not None else "(default release body)")
     if prepared:
         validate_prepared()
     elif not dry_run:
-        set_update_repo(owner)
+        # Non-prepared path rebuilds dist with the channel derived from the tag,
+        # then verifies it below.
+        set_update_repo(owner, expected_channel)
         validate_prepared()
+    # Channel consistency is checked AFTER any rebuild.
+    channel = update_channel_of_dist()
+    if channel:
+        print("update.json channel:", channel)
+    if channel in ("stable", "beta") and channel != expected_channel:
+        msg = "dist/update.json channel %r does not match %s tag %s (expected %r; rebuild with tools/make_release.py --channel %s)" % (
+            channel, "prerelease" if prerelease else "stable", tag, expected_channel, expected_channel)
+        if dry_run:
+            print("WARNING:", msg)
+        else:
+            raise SystemExit(msg)
     if dry_run:
         files = collect_files()
         print("dry-run: would push %d files to %s/%s" % (len(files), owner, REPO))
@@ -351,17 +432,18 @@ def main():
             print("  " + rel)
         if prepared:
             print("dist validated")
+        print("would create release: tag=%s name=%s prerelease=%s" % (tag, "UmeFrame Quick Panel " + tag, bool(prerelease)))
         if expected_head:
             print("expected head:", expected_head)
         return 0
     info = ensure_repo(owner)
     print("repo:", info.get("html_url"))
-    ensure_tag_absent(owner)
+    ensure_tag_absent(owner, tag)
     files = collect_files()
     print("uploading %d files via git data API..." % len(files))
-    branch, sha = push_tree(owner, files, expected_head)
+    branch, sha = push_tree(owner, files, expected_head, tag=tag)
     print("pushed commit", sha[:12], "to", branch)
-    out = ensure_release(owner, sha, prerelease)
+    out = ensure_release(owner, sha, prerelease, tag=tag, notes_path=notes_path)
     print(json.dumps(out, indent=1))
     return 0
 

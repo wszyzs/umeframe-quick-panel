@@ -22,7 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "device"))
+sys.path.insert(0, str(ROOT / "tests"))
 import fht_qamd  # noqa: E402
+import patch_fixture as pfx  # noqa: E402
 
 CHROME = os.environ.get("CHROME", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 DAEMON_PORT = 17899
@@ -42,22 +44,43 @@ def make_home():
     home = ROOT / ".tmp" / ("browser-" + uuid.uuid4().hex)
     install = home / "install"
     write(install / "fht_qam.js", (ROOT / "device" / "fht_qam.js").read_text(encoding="utf-8"))
+    write(install / "VERSION", (ROOT / "VERSION").read_text(encoding="utf-8"))
     write(install / "lang" / "zh" / "fht_settings", "ZH", True)
     write(install / "lang" / "zh" / "settings.rml", "ZH-RML")
     write(install / "lang" / "zh-Hant" / "fht_settings", "HANTSETTINGS", True)
     write(install / "lang" / "zh-Hant" / "settings.rml", "HANT-RML")
     write(install / "lang" / "zh-Hant" / "simhei.ttf", "HANT-FONT", True)
-    write(install / "driver_dummy.so", "hand_off_left controllers_with_hands_left", True)
     cfg = home / ".config" / "frame-hand-tracking"
     write(cfg / "handtracking.conf", "enabled = 1\nbackend = meta\numetrack_backbone = cdsp_hmx\n")
     write(cfg / "driver.txt", "controllers_with_hands = true\n")
     write(cfg / "fast_hands", "60")
     share = home / ".local" / "share" / "frame-hand-tracking"
     write(share / "bin" / "fht_settings", "EN", True)
-    write(share / "bin" / "fht-trackerd", "hand_off_left hand_force_left", True)
     write(share / "share" / "fht_settings" / "settings.rml", "EN-RML")
     write(share / "VERSION", "UmeFrame 1.2.0\n")
-    return home, install
+    # Synthetic pristine/patched binary pair + builtin-style patch fixture so the
+    # Settings entry flow can run against the real daemon without real binaries.
+    qp = fht_qamd.QP_PATCH_VERSION.encode()
+    old_tracker = b"hand_off_left hand_force_left PRISTINE-BROWSER-TRACKER " + bytes(range(256)) * 6
+    old_driver = b"hand_off_ controllers_with_hands_ PRISTINE-BROWSER-DRIVER " + bytes(range(128)) * 6
+    new_tracker = old_tracker + b" QP_PATCH_VERSION=" + qp + b" PATCHED-BROWSER-TRACKER"
+    new_driver = old_driver + b" QP_PATCH_VERSION=" + qp + b" PATCHED-BROWSER-DRIVER"
+    tracker_path = share / "bin" / "fht-trackerd"
+    driver_path = share / "driver" / "fht" / "bin" / "linuxarm64" / "driver_fht.so"
+    write(tracker_path, old_tracker, True)
+    write(driver_path, old_driver, True)
+    fixture = home / "patch-fixture"
+    entry, diffs = pfx.make_entry(old_tracker, new_tracker, old_driver, new_driver,
+                                  entry_id="browser-1.2.0-arm64", variant="zymooll", upstream="zymooll/UmeFrame", version="1.2.0",
+                                  backend="npu", flavor="browser-test", builtin=True)
+    pfx.write_prebuilt(fixture, [entry], diffs, flavor="browser-test")
+    info = {
+        "old_tracker": old_tracker, "new_tracker": new_tracker,
+        "old_driver": old_driver, "new_driver": new_driver,
+        "tracker_path": tracker_path, "driver_path": driver_path,
+        "fixture": fixture, "entry": entry,
+    }
+    return home, install, info
 
 
 HARNESS = """<!doctype html><html><head><meta charset="utf-8"><title>Fake GamepadUI QAM</title>
@@ -315,14 +338,27 @@ def wait(predicate, timeout=10, what="condition"):
 
 
 def main():
-    home, install = make_home()
+    home, install, fixture = make_home()
+    i18n = json.loads((ROOT / "src" / "i18n.json").read_text(encoding="utf-8"))
+
+    def tr(lang, key, **kw):
+        text = i18n[lang][key]
+        for k, v in kw.items():
+            text = text.replace("{" + k + "}", str(v))
+        return text
+
     env = dict(os.environ)
+    env.pop("FHT_QAM_DRIVER_PATH", None)
+    env.pop("FHT_QAM_TRACKER_PATH", None)
     env.update({
         "FHT_QAM_HOME": str(home), "FHT_QAM_NO_SYSTEMCTL": "1",
         "FHT_QAM_CDP_PORTS": str(CDP_PORT), "FHT_QAM_INJECT_INTERVAL": "0.5",
         "FHT_QAM_TEST_NO_UNINSTALL": "1", "FHT_QAM_UME_VERSION": "1.2.0",
-        "FHT_QAM_DRIVER_PATH": str(install / "driver_dummy.so"), "FHT_QAM_PORT": str(DAEMON_PORT),
+        "FHT_QAM_PORT": str(DAEMON_PORT),
         "FHT_QAM_UNINSTALL_STAGE_DELAY": "0.35",
+        "FHT_QAM_PATCH_PREBUILT_DIR": str(fixture["fixture"]),
+        "FHT_QAM_PATCH_STAGE_DIR": str(install / "patch-stage"),
+        "FHT_QAM_PATCH_INDEX_URL": "",
     })
     daemon = subprocess.Popen([sys.executable, str(ROOT / "device" / "fht_qamd.py"), "--home", str(home),
                                "--port", str(DAEMON_PORT)],
@@ -462,6 +498,43 @@ def main():
         assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "main-page yellow bar must be hidden when backup is missing"
         assert cdp.ev(SR + ".getElementById('noBackupWarning').classList.contains('hidden')") is True, "main-page no-backup text hidden while dialog is up"
         assert cdp.ev(SR + ".getElementById('backupMissingNeverBtn').tagName") == "BUTTON", "checkbox is a JS-driven button (Steam CEF cancels native input activation)"
+        # Ported from .tmp/backup_missing_stub_check.py: exact zh dialog copy + locked controls
+        cdp.ev("fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set_lang',lang:'zh'})}).then(r=>r.json())")
+        wait(lambda: cdp.ev(SR + ".querySelector('.title').textContent") == "摄像头手追", 8, "zh UI for backup-missing copy")
+        bm_copy = json.loads(cdp.ev("""(function(){var s=""" + SR + """;
+          var g=function(id){return s.getElementById(id);};
+          var cls=function(id){var n=g(id);return n?n.className:null;};
+          var dis=function(id){var n=g(id);return n?n.disabled:null;};
+          var bmBar=g('backupMissingBar');
+          return JSON.stringify({
+            dialogShow:g('backupMissingBackdrop').classList.contains('show'),
+            title:g('backupMissingTitle').textContent,
+            body:s.querySelector('[data-i18n="backupMissingBody"]').textContent,
+            neverLabel:s.querySelector('[data-i18n="backupMissingNever"]').textContent,
+            noText:g('backupMissingNo').textContent, yesText:g('backupMissingYes').textContent,
+            neverRole:g('backupMissingNeverBtn').getAttribute('aria-checked'),
+            nativeNeverInput:!!s.querySelector('input#backupMissingNever'),
+            safeBarCls:cls('safeBar'), bmBarCls:cls('backupMissingBar'), bmBarText:g('backupMissingBarText').textContent,
+            bmBarInModal:!!bmBar.closest('.modal'), gearCls:cls('gearBtn'),
+            applyDisplay:getComputedStyle(g('applyBtn')).display, noBackupCls:cls('noBackupWarning'),
+            disabled:{master:dis('masterSwitch'),forceBoth:dis('forceBothBtn'),protection:dis('protectionSwitch'),
+              apply:dis('applyBtn'),restore:dis('restoreBtn'),update:dis('updateBtn'),uninstall:dis('uninstallBtn')}
+          });})()"""))
+        assert bm_copy["dialogShow"] is True, bm_copy
+        assert bm_copy["title"] == tr("zh", "backupMissingTitle"), bm_copy
+        assert "备份可能已被删除或移动" in bm_copy["body"], bm_copy
+        assert bm_copy["neverLabel"] == tr("zh", "backupMissingNever"), bm_copy
+        assert bm_copy["noText"] == tr("zh", "backupMissingNo") and bm_copy["yesText"] == tr("zh", "backupMissingYes"), bm_copy
+        assert bm_copy["neverRole"] == "false" and bm_copy["nativeNeverInput"] is False, bm_copy
+        assert "show" not in (bm_copy["safeBarCls"] or ""), bm_copy
+        assert "show" in (bm_copy["bmBarCls"] or "") and bm_copy["bmBarInModal"] is True, bm_copy
+        assert bm_copy["bmBarText"] == tr("zh", "backupMissingBannerSafe"), bm_copy
+        assert "hidden" in (bm_copy["noBackupCls"] or ""), bm_copy
+        assert bm_copy["disabled"]["master"] is True and bm_copy["disabled"]["forceBoth"] is True, bm_copy
+        assert bm_copy["disabled"]["protection"] is True and bm_copy["disabled"]["restore"] is True, bm_copy
+        assert bm_copy["disabled"]["apply"] is True and bm_copy["disabled"]["uninstall"] is False, bm_copy
+        assert "needs-backup" in (bm_copy["gearCls"] or ""), bm_copy
+        print("ok: backup-missing dialog copy + locked controls (zh, ported stub assertions)")
         never_pt = center_of("s.getElementById('backupMissingNeverBtn')")
         page_click(never_pt)
         wait(lambda: cdp.ev(SR + ".getElementById('backupMissingNeverBtn').getAttribute('aria-checked')") == "true", 5, "real mouse click toggles checkbox")
@@ -481,6 +554,8 @@ def main():
         assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "no main-page yellow bar in safe mode"
         assert cdp.ev("(function(){var s=" + SR + ";var b=s.getElementById('backupMissingBar');return b.classList.contains('show') && !!b.closest('#settingsBackdrop');})()") is True, "backup-missing hint lives in Settings only"
         assert cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.backupMissingNeverShow)") is True, "ticked checkbox persisted as suppress flag"
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingBarText').textContent") == tr("zh", "backupMissingBannerSafe"), 5, "safe-mode settings hint copy")
+        assert cdp.ev(SR + ".getElementById('applyBtn').style.display") == "none", "apply hidden in safe mode"
         print("ok: 否 -> safe mode (read-only, gear pulse, Settings-only hint, no main-page yellow bar)")
         # 是 -> continue mode (via API; the real UI path is the 是 button)
         cdp.ev("fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'backup_missing_choice',choice:'continue',suppress:false})}).then(r=>r.json())")
@@ -489,6 +564,10 @@ def main():
         assert cdp.ev(SR + ".getElementById('restoreBtn').disabled") is True, "restore disabled without backup"
         assert cdp.ev(SR + ".getElementById('applyBtn').style.display") != "none", "apply button available to rebuild backup"
         assert cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')") is False, "no main-page yellow bar in continue mode"
+        wait(lambda: cdp.ev(SR + ".getElementById('backupMissingBarText').textContent") == tr("zh", "backupMissingBannerContinue"), 5, "continue-mode settings hint copy")
+        assert cdp.ev(SR + ".getElementById('restoreBtn').title") == tr("zh", "backupMissingRestoreTitle"), "restore title explains missing backup"
+        assert cdp.ev(SR + ".getElementById('baselineNote').classList.contains('show')") is True, "baseline note shown in continue mode"
+        assert cdp.ev(SR + ".getElementById('gearBtn').classList.contains('needs-backup')") is False, "gear stops pulsing in continue mode"
         print("ok: 是 -> continue mode (writes enabled, restore disabled, apply available)")
         # rebuild the baseline from the current files -> restore re-enabled, all hints gone
         cdp.ev(SR + ".getElementById('applyBtn').click()")
@@ -499,7 +578,10 @@ def main():
         assert cdp.ev(SR + ".getElementById('applyBtn').style.display") == "none", "apply hidden after rebuild"
         st = json.loads(cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>JSON.stringify(j.state))"))
         assert st["backupMissingChoice"] is None, ("previous choice cleared after rebuild", st.get("backupMissingChoice"))
+        assert cdp.ev(SR + ".getElementById('baselineNote').classList.contains('show')") is False, "baseline note cleared after rebuild"
         print("ok: apply-and-backup rebuilds baseline; restore re-enabled; backupMissing cleared; hints gone")
+        cdp.ev("fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set_lang',lang:'en'})}).then(r=>r.json())")
+        wait(lambda: cdp.ev(SR + ".querySelector('.title').textContent") == "Camera Hand Tracking", 8, "back to en UI")
 
         # 4) close settings, toggle master off
         cdp.ev(SR + ".getElementById('doneBtn').click()")
@@ -613,6 +695,7 @@ def main():
         stash.mkdir()
         shutil.move(str(share / "bin" / "fht-trackerd"), str(stash / "fht-trackerd"))
         shutil.move(str(share / "bin" / "fht_settings"), str(stash / "fht_settings"))
+        shutil.move(str(fixture["driver_path"]), str(stash / "driver_fht.so"))
         wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeInstalled === false)"), 10, "umeInstalled false after binaries removed")
         wait(lambda: cdp.ev(SR + ".getElementById('noUmeWarning').style.display") != "none", 6, "red banner shown")
         assert cdp.ev(SR + ".querySelector('.title').textContent") == "攝影機手部追蹤", "still zh-Hant at this point"
@@ -622,12 +705,172 @@ def main():
         assert cdp.ev(SR + ".getElementById('applyBtn').disabled") is True, "apply locked without UmeFrame"
         assert cdp.ev(SR + ".getElementById('backupMissingBackdrop').classList.contains('show')") is False, "no backup-missing dialog when UmeFrame is missing"
         assert cdp.ev(SR + ".getElementById('uninstallBtn').disabled") is False, "uninstall stays available without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('updateBtn').disabled") is True, "update locked without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('protectionSwitch').disabled") is True, "protection switch locked without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('restoreBtn').disabled") is True, "restore locked without UmeFrame"
+        assert cdp.ev(SR + ".getElementById('patchArea').hidden") is True, "patch entry hidden without UmeFrame"
         print("ok: UmeFrame not detected -> red banner, controls locked, uninstall available")
         shutil.move(str(stash / "fht-trackerd"), str(share / "bin" / "fht-trackerd"))
         shutil.move(str(stash / "fht_settings"), str(share / "bin" / "fht_settings"))
+        shutil.move(str(stash / "driver_fht.so"), str(fixture["driver_path"]))
         wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.umeInstalled === true)"), 10, "umeInstalled true again")
         wait(lambda: cdp.ev(SR + ".getElementById('noUmeWarning').style.display") == "none", 6, "red banner hidden after UmeFrame returns")
         print("ok: UmeFrame binaries restored -> red banner clears automatically")
+
+        # 9c) 0.7 differential-patch Settings entry (hidden when handshake OK):
+        #     offer -> download (stage only, install dir untouched) -> ready ->
+        #     apply via the existing button (backup includes binaries) -> hidden ->
+        #     restore reverts binaries -> stale binaries -> no-entry + recheck.
+        tracker_path = fixture["tracker_path"]
+        driver_path = fixture["driver_path"]
+        stage_dir = install / "patch-stage"
+        backup_dir = home / ".local" / "share" / "umeframe-quick-panel-backup"
+        assert tracker_path.read_bytes() == fixture["old_tracker"]
+        assert driver_path.read_bytes() == fixture["old_driver"]
+        cdp.ev("fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'set_lang',lang:'zh-Hant'})}).then(r=>r.json())")
+        if not cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"):
+            cdp.ev(SR + ".getElementById('gearBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"), 5, "settings opened for patch entry")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchArea').hidden") is False, 8, "patch area visible when handshake mismatches")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchOffer').hidden") is False, 8, "patch offer shown")
+        # First apply configs without the patch (typical existing user): offer stays, apply button hides.
+        cdp.ev(SR + ".getElementById('applyBtn').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.modifiedApplied === true)"), 10, "text-only backup applied")
+        wait(lambda: cdp.ev(SR + ".getElementById('applyBtn').style.display") == "none", 5, "apply button hidden once modified without staged patch")
+        assert cdp.ev(SR + ".getElementById('patchOffer').hidden") is False, "patch offer stays visible after text-only apply"
+        offer = json.loads(cdp.ev("""(function(){var s=""" + SR + """;return JSON.stringify({
+          title:s.getElementById('patchOfferTitle').textContent, meta:s.getElementById('patchOfferMeta').textContent,
+          btn:s.getElementById('patchDownloadBtn').textContent, btnDisabled:s.getElementById('patchDownloadBtn').disabled,
+          errorHidden:s.getElementById('patchOfferError').hidden});})()"""))
+        assert offer["title"] == tr("zh-Hant", "patchOfferTitle", v="1.2.0"), offer
+        variant_suffix = " · " + tr("zh-Hant", "patchVariantZymooll")
+        assert offer["meta"] == tr("zh-Hant", "patchOfferMeta", v="1.2.0", backend="NPU") + variant_suffix, offer
+        assert offer["btn"].startswith("下載適配補丁（約 ") and offer["btn"].endswith(" KB）"), offer
+        assert offer["btnDisabled"] is False and offer["errorHidden"] is True, offer
+        print("ok: patch offer copy + apply hidden after text-only apply:", offer["btn"])
+        # Download: progress panel -> ready; only the panel staging dir is written.
+        cdp.ev(SR + ".getElementById('patchDownloadBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchReady').hidden") is False, 12, "patch ready after download")
+        ready = json.loads(cdp.ev("""(function(){var s=""" + SR + """;return JSON.stringify({
+          title:s.getElementById('patchReadyTitle').textContent, meta:s.getElementById('patchReadyMeta').textContent,
+          applyDisplay:getComputedStyle(s.getElementById('applyBtn')).display, applyDisabled:s.getElementById('applyBtn').disabled,
+          applyLabel:s.getElementById('applyBtn').textContent, progressHidden:s.getElementById('patchProgress').hidden});})()"""))
+        assert ready["title"] == tr("zh-Hant", "patchReadyTitle"), ready
+        assert ready["meta"] == tr("zh-Hant", "patchReadyMeta", v="1.2.0", backend="NPU") + variant_suffix, ready
+        assert ready["applyDisplay"] != "none" and ready["applyDisabled"] is False, ready
+        assert ready["applyLabel"] == tr("zh-Hant", "applyBackup"), ready
+        assert ready["progressHidden"] is True, ready
+        assert tracker_path.read_bytes() == fixture["old_tracker"], "download must not touch fht-trackerd"
+        assert driver_path.read_bytes() == fixture["old_driver"], "download must not touch driver_fht.so"
+        assert (stage_dir / "stage.json").is_file(), "staged patch lives in the panel install dir"
+        print("ok: patch download staged under panel dir; install dir untouched; ready hint shown")
+        # Apply through the existing button: backup -> replace -> handshake OK -> entry hidden.
+        cdp.ev(SR + ".getElementById('applyBtn').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.patchStatus === 'ok' && j.state.patchFlow.visible === false)"), 12, "patch applied and handshake ok")
+        assert tracker_path.read_bytes() == fixture["new_tracker"], "tracker replaced with staged bytes"
+        assert driver_path.read_bytes() == fixture["new_driver"], "driver replaced with staged bytes"
+        wait(lambda: cdp.ev("(function(){var s=" + SR + ";return s.getElementById('patchOffer').hidden && s.getElementById('patchReady').hidden && s.getElementById('patchProgress').hidden;})()"), 6, "offer/ready hidden once handshake ok")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchSuccess').hidden") is False, 6, "success card shown")
+        success = json.loads(cdp.ev("""(function(){var s=""" + SR + """;return JSON.stringify({
+          title:s.getElementById('patchSuccessTitle').textContent, meta:s.getElementById('patchSuccessMeta').textContent,
+          restart:s.getElementById('patchSuccessRestart').textContent});})()"""))
+        assert success["title"] == tr("zh-Hant", "patchSuccessTitle"), success
+        assert success["meta"] == tr("zh-Hant", "patchSuccessMeta", v="1.2.0", backend="NPU") + variant_suffix, success
+        assert success["restart"] == tr("zh-Hant", "patchSuccessRestart"), success
+        # Closing/reopening Settings drops the transient success card; the entry stays hidden.
+        cdp.ev(SR + ".getElementById('doneBtn').click()")
+        cdp.ev(SR + ".getElementById('gearBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchArea').hidden") is True, 6, "patch entry stays hidden when handshake ok")
+        assert not stage_dir.exists(), "staged patch consumed on apply"
+        st_applied = json.loads(cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>JSON.stringify(j.state))"))
+        assert st_applied["perHand"] is True, "per-hand back on after patch applied"
+        man = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+        rels = {e["rel"]: e for e in man["files"]}
+        bt = rels[".local/share/frame-hand-tracking/bin/fht-trackerd"]
+        bd = rels[".local/share/frame-hand-tracking/driver/fht/bin/linuxarm64/driver_fht.so"]
+        assert bt["existed"] and bd["existed"], "backup tracks both binaries"
+        assert bt["sha256"] == pfx.sha256(fixture["old_tracker"]), "backup holds pristine tracker"
+        assert bd["sha256"] == pfx.sha256(fixture["old_driver"]), "backup holds pristine driver"
+        print("ok: apply backs up pristine binaries, replaces both, verifies hashes, hides entry")
+        # Restore: patched binaries revert byte-for-byte; offer reappears for a re-apply.
+        cdp.ev(SR + ".getElementById('restoreBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('restoreBackdrop').classList.contains('show')"), 5, "restore confirm modal")
+        cdp.ev(SR + ".getElementById('restoreConfirm').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.modifiedApplied === false)"), 10, "restore after patch done")
+        assert tracker_path.read_bytes() == fixture["old_tracker"], "restore reverts fht-trackerd"
+        assert driver_path.read_bytes() == fixture["old_driver"], "restore reverts driver_fht.so"
+        wait(lambda: cdp.ev(SR + ".getElementById('patchArea').hidden") is False, 8, "patch area returns after restore")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchOffer').hidden") is False, 8, "patch offer returns after restore")
+        print("ok: restore reverts both patched binaries byte-for-byte and re-offers patch")
+        # No matching entry: notice + 检查更新; binaries are never touched.
+        unmatched = b"UNMATCHED-BUILD-" + fixture["old_tracker"]
+        write(tracker_path, unmatched, True)
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.patchFlow.phase === 'no_entry')"), 10, "no_entry degrade")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchNotice').hidden") is False, 8, "no-entry notice shown")
+        notice = json.loads(cdp.ev("""(function(){var s=""" + SR + """;return JSON.stringify({
+          text:s.getElementById('patchNoticeText').textContent, btn:s.getElementById('patchRecheckBtn').textContent,
+          btnDisabled:s.getElementById('patchRecheckBtn').disabled, remoteHidden:s.getElementById('patchRemoteNote').hidden,
+          offerHidden:s.getElementById('patchOffer').hidden});})()"""))
+        assert notice["text"] == tr("zh-Hant", "patchNoticeText", v="1.2.0"), notice
+        assert notice["btn"] == tr("zh-Hant", "patchRecheck") and notice["btnDisabled"] is False, notice
+        assert notice["offerHidden"] is True, notice
+        cdp.ev(SR + ".getElementById('patchRecheckBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('toast').textContent") == tr("zh-Hant", "patchRecheckStill", v="1.2.0"), 10, "recheck toast")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchNotice').hidden") is False, 6, "notice stays after recheck")
+        assert tracker_path.read_bytes() == unmatched, "no-entry/recheck never touches binaries"
+        assert driver_path.read_bytes() == fixture["old_driver"]
+        # while rechecking the query spinner state is rendered
+        assert notice["remoteHidden"] is True, "no offline hint when remote index is disabled"
+        print("ok: no-entry degrade notice + 检查更新 recheck, binaries untouched")
+        write(tracker_path, fixture["old_tracker"], True)
+        wait(lambda: cdp.ev(SR + ".getElementById('patchOffer').hidden") is False, 8, "offer returns after unmatched binary restored")
+        cdp.ev(SR + ".getElementById('doneBtn').click()")
+
+        # 9d) MED-4: patch-mismatch safe mode recovers through a verified staged
+        #     patch. Old 0.6.7-handshake binaries anchor a patch entry:
+        #     defer -> safe mode -> download -> ready -> apply -> safe mode cleared.
+        qp_old = b"0.6.7"
+        old6_tracker = fixture["old_tracker"] + b" QP_PATCH_VERSION=" + qp_old + b" PATCHED-0.6.7-BROWSER-TRACKER"
+        old6_driver = fixture["old_driver"] + b" QP_PATCH_VERSION=" + qp_old + b" PATCHED-0.6.7-BROWSER-DRIVER"
+        entry2, diffs2 = pfx.make_entry(old6_tracker, fixture["new_tracker"], old6_driver, fixture["new_driver"],
+                                        entry_id="browser-recovery-1.2.0-arm64", variant="zymooll",
+                                        upstream="zymooll/UmeFrame", version="1.2.0", backend="npu",
+                                        flavor="browser-test", builtin=True)
+        pfx.write_prebuilt(fixture["fixture"], [entry2], diffs2, flavor="browser-test")
+        write(tracker_path, old6_tracker, True)
+        write(driver_path, old6_driver, True)
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.patchMismatch === true && j.state.patchStatus === 'mismatch' && j.state.patchFlow.phase === 'offer' && j.state.showPatchMismatchDialog === true)"), 10, "old-handshake binaries -> mismatch dialog + offer")
+        wait(lambda: cdp.ev(SR + ".getElementById('mismatchBackdrop').classList.contains('show')"), 8, "patch mismatch dialog shown")
+        cdp.ev(SR + ".getElementById('mismatchDeferBtn').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.safeMode === true && j.state.safeModeReason === 'patchMismatch' && j.state.patchSafeMode === true)"), 10, "defer enters patch-mismatch safe mode")
+        wait(lambda: cdp.ev(SR + ".getElementById('safeBar').classList.contains('show')"), 6, "safe mode banner shown after defer")
+        assert cdp.ev(SR + ".getElementById('applyBtn').disabled") is True, "apply disabled before a patch is ready in safe mode"
+        if not cdp.ev(SR + ".getElementById('settingsBackdrop').classList.contains('show')"):
+            cdp.ev(SR + ".getElementById('gearBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchOffer').hidden") is False, 8, "patch offer visible in safe mode")
+        assert cdp.ev(SR + ".getElementById('applyBtn').disabled") is True, "apply still disabled without a staged patch"
+        cdp.ev(SR + ".getElementById('patchDownloadBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('patchReady').hidden") is False, 12, "patch ready during safe mode")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.patchFlow.phase === 'ready' && j.state.safeModeReason === 'patchMismatch')"), 8, "state: staged ready + patchMismatch safe mode")
+        wait(lambda: cdp.ev(SR + ".getElementById('applyBtn').disabled === false && getComputedStyle(" + SR + ".getElementById('applyBtn')).display !== 'none'"), 8, "apply enabled for staged patch recovery in safe mode")
+        cdp.ev(SR + ".getElementById('applyBtn').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.safeMode === false && j.state.patchStatus === 'ok' && j.state.safeModeReason === null)"), 12, "apply clears safe mode")
+        assert tracker_path.read_bytes() == fixture["new_tracker"], "recovery apply wrote tracker"
+        assert driver_path.read_bytes() == fixture["new_driver"], "recovery apply wrote driver"
+        wait(lambda: cdp.ev(SR + ".getElementById('safeBar').classList.contains('show') === false"), 6, "safe mode banner cleared")
+        print("ok: patch-mismatch safe mode recovered through defer -> download -> ready -> apply")
+
+        # 9e) LOW-2: binary-only restore warning is translated (not raw English) in zh-Hant UI.
+        #     An externally replaced tracker is skipped; the driver is rolled back to the backup.
+        write(tracker_path, b"EXTERNAL-UPDATED-TRACKER", True)
+        cdp.ev(SR + ".getElementById('restoreBtn').click()")
+        wait(lambda: cdp.ev(SR + ".getElementById('restoreBackdrop').classList.contains('show')"), 5, "restore confirm modal for binary warning")
+        cdp.ev(SR + ".getElementById('restoreConfirm').click()")
+        wait(lambda: cdp.ev("fetch('/api/state').then(r=>r.json()).then(j=>j.state.modifiedApplied === false)"), 10, "restore with skipped binary done")
+        wait(lambda: cdp.ev(SR + ".getElementById('toast').textContent") == tr("zh-Hant", "mismatchRestoreBinaryWarning"), 6, "binary-only restore warning translated")
+        assert tracker_path.read_bytes() == b"EXTERNAL-UPDATED-TRACKER", "externally changed tracker must be skipped, not clobbered"
+        assert driver_path.read_bytes() == old6_driver, "driver rolled back to the backup (old-handshake) binary"
+        print("ok: binary-only restore warning translated and external binary left alone")
 
         # 10) uninstall progress: staged bar/step polling, then completion toast
         wait(lambda: cdp.ev(SR + ".getElementById('uninstallBtn').disabled") is False, 5, "uninstall enabled")

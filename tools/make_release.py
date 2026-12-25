@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Build the self-update package and its metadata in dist/.
 
-  dist/umeframe-quick-panel-<version>.tar.gz   VERSION + device/{fht_qamd.py,fht_qam.js,lang/}
+  dist/umeframe-quick-panel-<version>.tar.gz   VERSION + device/{fht_qamd.py,fht_qam.js,lang/,patch/prebuilt/}
   dist/update.json                             {version, channel, file, sha256, size}
   dist/SHA256SUMS                               sha256 of the two files above
 
-Run after bumping VERSION:  python3 tools/make_release.py
+Asset names and update.json "version" always follow the package VERSION (for the
+beta: VERSION 0.7.0-beta.1 -> umeframe-quick-panel-0.7.0-beta.1.tar.gz). The
+channel defaults to beta when VERSION carries a prerelease suffix, and can be
+forced with --channel stable|beta. tools/publish.py --tag must match "v"+VERSION.
+Binary patch handshake QP_PATCH_VERSION is independent and stays 0.7.0.
+
+Run after bumping VERSION:  python3 tools/make_release.py [--channel stable|beta]
 """
 import hashlib
 import io
@@ -27,6 +33,12 @@ def sha256_bytes(data: bytes) -> str:
 
 def main():
     ver = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    forced_channel = None
+    if "--channel" in sys.argv:
+        i = sys.argv.index("--channel")
+        if i + 1 >= len(sys.argv) or sys.argv[i + 1] not in ("stable", "beta"):
+            raise SystemExit("--channel requires stable or beta")
+        forced_channel = sys.argv[i + 1]
     subprocess.check_call([sys.executable, str(ROOT / "tools" / "build.py")], cwd=str(ROOT))
     DIST.mkdir(exist_ok=True)
     name = "umeframe-quick-panel-%s.tar.gz" % ver
@@ -36,6 +48,11 @@ def main():
     for p in sorted(lang.rglob("*")):
         if p.is_file():
             files.append(str(p.relative_to(ROOT)).replace("\\", "/"))
+    prebuilt = ROOT / "device" / "patch" / "prebuilt"
+    if prebuilt.is_dir():
+        for p in sorted(prebuilt.rglob("*")):
+            if p.is_file():
+                files.append(str(p.relative_to(ROOT)).replace("\\", "/"))
     with tarfile.open(str(tgz_path), "w:gz") as tf:
         for rel in files:
             src = ROOT / rel
@@ -47,7 +64,7 @@ def main():
             tf.addfile(info, io.BytesIO(data))
     tgz = tgz_path.read_bytes()
     sig = sha256_bytes(tgz)
-    channel = "beta" if "-" in ver.split("+")[0] else "stable"
+    channel = forced_channel or ("beta" if "-" in ver.split("+")[0] else "stable")
     update = {
         "version": ver,
         "channel": channel,

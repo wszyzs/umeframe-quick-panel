@@ -75,9 +75,13 @@ TEMPLATE = r"""<!doctype html>
     protectionDisabled: false, force: null, perHand: true,
     master: true, service: 'running', backend: 'CDSP HMX', model: 'Meta Quest 3',
     backupSnapshot: null, residual: false, damaged: false, restartNotice: false, popupBothOff: false,
-    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.6.7', updateChannel: 'stable', updateInfo: null,
-    patchMismatch: false, patchExpected: '0.6.7', patchActual: '0.6.7', patchStatus: 'ok',
+    umeFrameVersion: '1.2.0', umeInstalled: true, version: '0.7.0-beta.1', updateChannel: 'stable', updateInfo: null,
+    patchMismatch: false, patchExpected: '0.7.0', patchActual: '0.7.0', patchStatus: 'ok',
     patchSafeMode: false, patchMismatchHandled: false, safeMode: false, showPatchMismatchDialog: false,
+    patchFlow: { visible: false, phase: 'hidden', umeVersion: '1.2.0', backend: 'NPU', variant: 'zymooll',
+      entryId: null, entryVersion: null, entryFlavor: null, source: null, diffBytes: null,
+      staged: false, downloading: false, progress: null, error: null, remoteCheckedAt: null,
+      remoteOk: null, remoteError: null, stage: null, canDownload: false, appliedEntry: null },
     updateLocked: false, updateReplayPending: false, updatePhase: 'idle',
     backupMissing: false, backupMissingChoice: null, safeModeReason: null, showBackupMissingDialog: false,
     umePath: '/home/steamos/.local/share/frame-hand-tracking'
@@ -98,6 +102,30 @@ TEMPLATE = r"""<!doctype html>
     if (q0.indexOf('bmNo') !== -1) S.backupMissingChoice = 'safe';
     else if (q0.indexOf('bmYes') !== -1) S.backupMissingChoice = 'continue';
   }
+  if (q0.indexOf('patch') !== -1) {
+    S.hasOpened = true;
+    S.patchStatus = 'unpatched'; S.patchActual = null; S.perHand = false; S.patchMismatch = false;
+    S.patchFlow.visible = true;
+    var recovery = q0.indexOf('recovery') !== -1;
+    if (recovery) {
+      S.patchStatus = 'mismatch'; S.patchActual = '0.6.7'; S.patchMismatch = true;
+      S.patchSafeMode = true; S.patchMismatchHandled = true;
+      S.patchFlow.umeVersion = '1.2.0+cdsp_hmx.182f3b4';
+    }
+    if (q0.indexOf('legacy') !== -1) {
+      S.patchStatus = 'legacy'; S.patchActual = '0.6.7'; S.patchMismatch = true;
+      S.patchSafeMode = true; S.patchMismatchHandled = true;
+    }
+    S.patchFlow.phase = q0.indexOf('legacy') !== -1 ? 'legacy'
+      : ((q0.indexOf('patchReady') !== -1 || recovery) ? 'ready'
+      : (q0.indexOf('patchNoEntry') !== -1 ? 'no_entry' : 'offer'));
+    S.patchFlow.entryId = 'preview-1.2.0-arm64'; S.patchFlow.entryVersion = '1.2.0';
+    S.patchFlow.entryFlavor = 'preview'; S.patchFlow.source = 'builtin'; S.patchFlow.diffBytes = 46080;
+    S.patchFlow.staged = S.patchFlow.phase === 'ready';
+    S.patchFlow.canDownload = S.patchFlow.phase === 'offer';
+    S.patchFlow.variant = 'zymooll';
+    if (q0.indexOf('patchNoEntry') !== -1) { S.patchFlow.remoteCheckedAt = Date.now(); S.patchFlow.remoteOk = false; S.patchFlow.remoteError = 'offline (preview)'; }
+  }
   function state() {
     var now = Date.now();
     if (S.force && S.force.endsAt <= now) S.force = null;
@@ -116,7 +144,15 @@ TEMPLATE = r"""<!doctype html>
   function can() { return S.modifiedApplied && (S.backupExists || S.backupMissingChoice === 'continue'); }
   function apply(p) {
     switch (p.action) {
-      case 'backup_apply': { var had = S.backupExists; snapshot(); S.backupExists = true; S.modifiedApplied = true; return { hadBackup: had }; }
+      case 'backup_apply': {
+        var had = S.backupExists; snapshot(); S.backupExists = true; S.modifiedApplied = true;
+        if (S.patchFlow && S.patchFlow.phase === 'ready') {
+          S.patchFlow.visible = false; S.patchFlow.phase = 'hidden'; S.patchFlow.staged = false; S.patchFlow.appliedEntry = S.patchFlow.entryId;
+          S.patchStatus = 'ok'; S.patchActual = S.patchExpected; S.perHand = true;
+          S.patchMismatch = false; S.patchSafeMode = false;
+        }
+        return { hadBackup: had };
+      }
       case 'set_master': {
         if (!can()) return { ok: false, error: 'Complete Modify and Back Up Original Config in Settings first' };
         S.master = !!p.on;
@@ -188,7 +224,16 @@ TEMPLATE = r"""<!doctype html>
       case 'set_ignore_version_warning': { S.ignoreVersionWarning = !!p.value; return {}; }
       case 'open_umeframe': { return {}; }
       case 'set_update_channel': { S.updateChannel = p.channel === 'beta' ? 'beta' : 'stable'; S.updateInfo = null; return {}; }
-      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.6.7', available: false }; return { updateInfo: S.updateInfo }; }
+      case 'check_update': { S.updateInfo = { checkedAt: Date.now(), channel: S.updateChannel, latestVersion: '0.7.0-beta.1', available: false }; return { updateInfo: S.updateInfo }; }
+      case 'patch_download': {
+        if (!S.patchFlow || S.patchFlow.phase !== 'offer') return { ok: false, error: 'no matching patch entry' };
+        S.patchFlow.phase = 'ready'; S.patchFlow.staged = true; S.patchFlow.canDownload = false;
+        return { started: true };
+      }
+      case 'patch_check': {
+        S.patchFlow.remoteCheckedAt = Date.now(); S.patchFlow.remoteOk = false; S.patchFlow.remoteError = 'offline (preview)';
+        return { patchCheck: { ok: false } };
+      }
       case 'update_install': { return { ok: false, error: 'preview only' }; }
       case 'ack_version_boot': { return {}; }
       default: return { ok: false, error: 'unknown action' };
@@ -199,7 +244,7 @@ TEMPLATE = r"""<!doctype html>
   window.fetch = function (url, opts) {
     url = String(url);
     if (url.indexOf('/health') !== -1) {
-      return respond({ ok: true, version: '0.6.7' });
+      return respond({ ok: true, version: '0.7.0-beta.1' });
     }
     if (url.indexOf('/api/state') !== -1 && (!opts || opts.method !== 'POST')) {
       var st = state(); return respond({ ok: true, state: st, now: st.now });
