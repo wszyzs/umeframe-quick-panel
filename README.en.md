@@ -9,7 +9,7 @@ Adds a hand-tracking tab to the right of `?` in Steam Frame's Quick Access Menu 
 
 | Quick panel main page (Chinese) | In-headset photo |
 | :---: | :---: |
-| <img src="docs/demo-panel-zh.png" height="420" alt="Quick panel main page (Chinese)"> | <img src="docs/demo-headset.png" height="420" alt="Quick panel inside the headset"> |
+| <img src="docs/demo-panel-zh-v070.png" height="420" alt="Quick panel main page (Chinese)"> | <img src="docs/demo-headset.png" height="420" alt="Quick panel inside the headset"> |
 
 ## How it works
 
