@@ -1,4 +1,4 @@
-> **📌 维护暂停公告（2026-12-25）**：当前版本 [v0.7.0-beta.1](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.7.0-beta.1)（测试版），核心功能可用。**一时半会可能不会更新了。** 已知问题与未完成事项见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)：核心难题是差分补丁的跨环境适配——zymooll 版用户各自在 Frame 上编译，二进制哈希不一致时补丁无法匹配（会安全降级，不影响其它功能）。**如有需求可自行构建**：面板 sh install.sh 安装；单手补丁用 device/patch/apply_qp.py 对 UmeFrame 源码打补丁后按官方 rame_install.sh 自行编译，适配任何环境。欢迎 fork 继续开发。
+> **📌 维护暂停公告（2026-12-25）**：当前版本 [v0.7.0-beta.1](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.7.0-beta.1)（测试版），核心功能可用。**一时半会可能不会更新了。** 已知问题与未完成事项见 [KNOWN_ISSUES.md](KNOWN_ISSUES.md)：核心难题是差分补丁的跨环境适配——zymooll 版用户各自在 Frame 上编译，二进制哈希不一致时补丁无法匹配（会安全降级，不影响其它功能）。**如有需求可自行构建**：面板 sh install.sh 安装；单手补丁用 device/patch/apply_qp.py 对 UmeFrame 源码打补丁后按官方 rame_install.sh 自行编译，适配任何环境。
 
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
