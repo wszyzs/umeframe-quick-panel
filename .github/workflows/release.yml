@@ -1,4 +1,10 @@
-﻿name: release
+name: release
+
+# Tag-triggered build validation only. tools/publish.py is the authoritative
+# release publisher: it resolves the tag, prerelease flag and release-notes
+# file (RELEASE_NOTES_<tag>.md), uploads the VERSION-derived assets, and
+# publishes the release. This workflow never creates or uploads a release, so
+# it cannot race with publish.py or bypass the release notes.
 
 on:
   push:
@@ -6,32 +12,49 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Build self-update package
-        run: python tools/make_release.py
-      - name: Publish GitHub release (stable or beta by tag)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve package version and channel
+        id: meta
         run: |
           TAG="${GITHUB_REF_NAME}"
           VER="$(tr -d '\r\n' < VERSION)"
           [ -n "$VER" ] || { echo "VERSION file is empty"; exit 1; }
+          case "$VER" in *-*) VER_CHANNEL=beta ;; *) VER_CHANNEL=stable ;; esac
+          case "$TAG" in *-*) TAG_CHANNEL=beta ;; *) TAG_CHANNEL=stable ;; esac
+          if [ "$VER_CHANNEL" != "$TAG_CHANNEL" ]; then
+            echo "tag $TAG implies channel $TAG_CHANNEL but VERSION $VER implies $VER_CHANNEL" >&2
+            exit 1
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "channel=$VER_CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"
+          echo "version=$VER"
+          echo "channel=$VER_CHANNEL"
+      - name: Build self-update package (validation)
+        run: python tools/make_release.py --channel "${{ steps.meta.outputs.channel }}"
+      - name: Verify package metadata
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          CHANNEL="${{ steps.meta.outputs.channel }}"
           PKG="dist/umeframe-quick-panel-$VER.tar.gz"
           [ -f "$PKG" ] || { echo "missing package asset: $PKG"; exit 1; }
-          PRE=""
-          case "$TAG" in *-*) PRE="--prerelease" ;; esac
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$PKG" dist/update.json dist/SHA256SUMS --clobber
-          else
-            gh release create "$TAG" "$PKG" dist/update.json dist/SHA256SUMS \
-              --title "UmeFrame Quick Panel $TAG" --notes "UmeFrame Quick Panel $TAG" $PRE
-          fi
+          [ -f dist/update.json ] || { echo "missing dist/update.json"; exit 1; }
+          [ -f dist/SHA256SUMS ] || { echo "missing dist/SHA256SUMS"; exit 1; }
+          python3 - "$VER" "$CHANNEL" <<'PY'
+          import json, sys
+          ver, channel = sys.argv[1:3]
+          update = json.load(open("dist/update.json", encoding="utf-8"))
+          assert update.get("version") == ver, update
+          assert update.get("channel") == channel, update
+          assert update.get("file") == "umeframe-quick-panel-%s.tar.gz" % ver, update
+          print("validated package:", ver, channel, update["file"])
+          PY
