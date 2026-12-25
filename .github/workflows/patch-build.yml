@@ -110,7 +110,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "variant=$VARIANT version=$VERSION"
 
-      - name: Check patch index (skip if this version is already indexed)
+      - name: Check patch index (skip only if handshake and patch digest match)
         id: gate
         if: steps.decide.outputs.run == 'yes'
         env:
@@ -125,16 +125,33 @@ jobs:
             cp "$GITHUB_WORKSPACE/device/patch/prebuilt/patch-index.json" "$W/idx/patch-index.json"
           fi
           python3 - "$W/idx/patch-index.json" "$VARIANT" "$VERSION" "$FLAVOR" "${{ github.event.inputs.force || 'false' }}" <<'PY'
-          import json, os, sys
+          import hashlib, json, os, sys
           path, variant, version, flavor, force = sys.argv[1:6]
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          expected_handshake = os.environ["EXPECTED_PATCH_VERSION"]
+          patch_name = "quick-panel-minty.patch" if variant == "minty" else "quick-panel-zymooll.patch"
+          patch_path = os.path.join(workspace, "device", "patch", patch_name)
+          patch_sha = hashlib.sha256(open(patch_path, "rb").read()).hexdigest()
           found = False
+          reason = "no matching entry"
           if os.path.exists(path):
               idx = json.load(open(path, encoding='utf-8'))
               for e in idx.get('entries', []):
                   if e.get('variant') == variant and e.get('version') == version and e.get('flavor') == flavor:
-                      found = True
+                      same_handshake = e.get('handshake') == expected_handshake
+                      same_patch = str(e.get('patchSha256') or '').lower() == patch_sha
+                      if same_handshake and same_patch:
+                          found = True
+                          reason = "current handshake and patchSha256"
+                      else:
+                          reason = (
+                              f"stale metadata (entry handshake={e.get('handshake')!r}, "
+                              f"patchSha256={e.get('patchSha256')!r})"
+                          )
           skip = found and force.lower() != 'true'
-          print(f"indexed={found} skip={skip}")
+          if found and force.lower() == 'true':
+              reason = "forced rebuild"
+          print(f"indexed={found} expected_handshake={expected_handshake} patchSha256={patch_sha} skip={skip} ({reason})")
           with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
               fh.write(f"skip={'true' if skip else 'false'}\n")
           PY
@@ -232,8 +249,13 @@ jobs:
           python3 - "$W" "$VARIANT" "$VERSION" "$FLAVOR" <<'PY'
           import gzip, hashlib, json, os, sys, bsdiff4
           W, variant, version, flavor = sys.argv[1:5]
+          workspace = os.environ["GITHUB_WORKSPACE"]
+          expected_handshake = os.environ["EXPECTED_PATCH_VERSION"]
+          patch_name = "quick-panel-minty.patch" if variant == "minty" else "quick-panel-zymooll.patch"
+          patch_path = os.path.join(workspace, "device", "patch", patch_name)
+          patch_sha = hashlib.sha256(open(patch_path, "rb").read()).hexdigest()
           BASE = "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/"
-          expected_marker = ("QP_PATCH_VERSION=" + os.environ["EXPECTED_PATCH_VERSION"]).encode()
+          expected_marker = ("QP_PATCH_VERSION=" + expected_handshake).encode()
           official = os.path.join(W, "official", "fht-frame", "build")
           pristine = os.path.join(W, "build-pristine")
           patched = os.path.join(W, "build-patched")
@@ -259,7 +281,7 @@ jobs:
               old = open(old_p, "rb").read()
               new = open(new_p, "rb").read()
               assert b"QP_PATCH_VERSION=0.6.7" not in new, f"{name} embeds stale patch version 0.6.7"
-              assert expected_marker in new, f"{name} is missing handshake {expected_marker!r}"
+              assert new.count(expected_marker) == 1, f"{name} must embed {expected_marker!r} exactly once"
               diff = bsdiff4.diff(old, new)
               back = bsdiff4.patch(old, diff)
               assert back == new, f"roundtrip failed for {name}"
@@ -288,6 +310,8 @@ jobs:
               "arch": "arm64",
               "flavor": flavor,
               "builtin": False,
+              "handshake": expected_handshake,
+              "patchSha256": patch_sha,
               "files": files,
           }
           with open(os.path.join(OUT, "entry.json"), "w", encoding="utf-8") as fh:

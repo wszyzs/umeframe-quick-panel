@@ -22,12 +22,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          TAG="${GITHUB_REF_NAME}"
+          VER="$(tr -d '\r\n' < VERSION)"
+          [ -n "$VER" ] || { echo "VERSION file is empty"; exit 1; }
+          PKG="dist/umeframe-quick-panel-$VER.tar.gz"
+          [ -f "$PKG" ] || { echo "missing package asset: $PKG"; exit 1; }
           PRE=""
-          case "$VER" in *-*) PRE="--prerelease" ;; esac
-          if gh release view "v$VER" >/dev/null 2>&1; then
-            gh release upload "v$VER" dist/*.tar.gz dist/update.json dist/SHA256SUMS --clobber
+          case "$TAG" in *-*) PRE="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$PKG" dist/update.json dist/SHA256SUMS --clobber
           else
-            gh release create "v$VER" dist/umeframe-quick-panel-$VER.tar.gz dist/update.json dist/SHA256SUMS \
-              --title "UmeFrame Quick Panel v$VER" --notes "UmeFrame Quick Panel v$VER" $PRE
+            gh release create "$TAG" "$PKG" dist/update.json dist/SHA256SUMS \
+              --title "UmeFrame Quick Panel $TAG" --notes "UmeFrame Quick Panel $TAG" $PRE
           fi

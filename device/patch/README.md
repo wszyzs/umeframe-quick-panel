@@ -11,7 +11,7 @@ Quick Panel 的 **强制左手/右手、永久关闭左/右手、永久开启左
 
 普通用户不需要手动编译：面板 0.7 起读取已安装 UmeFrame 的 `VERSION` 与原始二进制 sha256，原生握手不匹配时在设置页显示「检测到 UmeFrame vX.Y.Z，点击下载适配补丁」。
 
-- 索引：先查随包内置的 `prebuilt/patch-index.json`（`device/patch/prebuilt/`，`flavor: pc-cross-zig-0.14.1`），未命中再查专用 prerelease 标签 `patches` 上的 `patch-index.json`（`.github/workflows/patch-build.yml` 每日构建并滚动发布 `flavor: ci-ubuntu-22.04-arm` 条目；`zymooll` 主线另有在 Frame 原生编译的 `flavor: frame-native` 条目）。
+- 索引：先查随包内置的 `prebuilt/patch-index.json`（`device/patch/prebuilt/`，内置 Minty245 v1.2.0 官方二进制的 `ci-ubuntu-22.04-arm` 差分，以及 `zymooll` 主线在 Frame 原生编译的 `frame-native` 差分），未命中再查专用 prerelease 标签 `patches` 上的 `patch-index.json`（`.github/workflows/patch-build.yml` 每日构建并滚动发布，含上述两组 REAL 条目及 `zymooll` 的 `ci-ubuntu-22.04-arm` 辅助条目）。
 - 下载（`patch_download`）：按 `variant + version + flavor` 与**原版二进制 sha256** 选中条目 → 取内置差分或下载差分 → 校验差分 sha256 → `bspatch`（纯 Python stdlib `bz2`，无第三方依赖）→ 校验结果 patched sha256 → 暂存到面板自己的 `patch-stage/`。**全程不写 UmeFrame 安装目录**。
 - 安装：只有用户在设置页点击现有的『修改并备份原配置』（`backup_apply`）才会先备份（跟踪清单已扩展到 `driver_fht.so` + `fht-trackerd`）→ 成对替换 → 校验 → 启用单手。还原 / 卸载按备份内容回滚二进制；若替换后 UmeFrame 又被更新，还原会跳过已被外部替换的二进制并给出提示。
 - 无适配 / 离线：显示「UmeFrame vX.Y.Z 暂无适配补丁，单手功能不可用，其它功能正常」+「检查更新」（`patch_check` 重新拉取在线索引，网络失败只降级不报错）；不动二进制，全局功能照常。

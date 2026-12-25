@@ -19,6 +19,11 @@ RUNTIME_STAGING = {
     'device/fht_qamd.py': 'device/fht_qamd.py',
     'device/fht_qam.js': 'device/fht_qam.js',
     'device/fht-qam.service.in': 'device/fht-qam.service.in',
+    'device/patch/prebuilt/patch-index.json': 'device/patch/prebuilt/patch-index.json',
+    'device/patch/prebuilt/diffs/minty-v1.2.0-arm64-fht-trackerd.bsdiff': 'device/patch/prebuilt/diffs/minty-v1.2.0-arm64-fht-trackerd.bsdiff',
+    'device/patch/prebuilt/diffs/minty-v1.2.0-arm64-driver_fht.so.bsdiff': 'device/patch/prebuilt/diffs/minty-v1.2.0-arm64-driver_fht.so.bsdiff',
+    'device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-fht-trackerd.bsdiff': 'device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-fht-trackerd.bsdiff',
+    'device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-driver_fht.so.bsdiff': 'device/patch/prebuilt/diffs/zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-frame-native-driver_fht.so.bsdiff',
     'device/lang/zh/fht_settings': 'device/lang/zh/fht_settings',
     'device/lang/zh/settings.rml': 'device/lang/zh/settings.rml',
     'device/lang/zh/simhei.ttf': 'device/lang/zh/simhei.ttf',
@@ -28,7 +33,7 @@ RUNTIME_STAGING = {
 }
 DEFAULT_REPO = 'wszyzs/umeframe-quick-panel'
 DEFAULT_DOWNLOAD_BASE = 'https://github.com/%s/releases/download' % DEFAULT_REPO
-DEFAULT_DOWNLOAD_URL = DEFAULT_DOWNLOAD_BASE + '/v0.6.7/ume.umeframe-quick-panel-0.6.7.framely'
+DEFAULT_DOWNLOAD_URL = DEFAULT_DOWNLOAD_BASE + '/v0.7.0/ume.umeframe-quick-panel-0.7.0.framely'
 
 
 def safe_path(path):
