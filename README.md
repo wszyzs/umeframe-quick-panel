@@ -9,7 +9,7 @@
 
 | 快速面板主界面（中文） | 头显内实拍 |
 | :---: | :---: |
-| <img src="docs/demo-panel-zh.png" height="420" alt="快速面板主界面（中文）"> | <img src="docs/demo-headset.png" height="420" alt="头显内快速面板实拍"> |
+| <img src="docs/demo-panel-zh-v070.png" height="420" alt="快速面板主界面（中文）"> | <img src="docs/demo-headset.png" height="420" alt="头显内快速面板实拍"> |
 
 ## 原理展示
 
