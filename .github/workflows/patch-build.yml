@@ -5,7 +5,7 @@ name: patch-build
 #
 # Variants (see device/patch/prebuilt/patch-index.json for the builtin bundle):
 #   minty  Minty245/UmeFrame latest GitHub release (CPU, ONNX Runtime + ncnn)
-#   npz    wszyzs/UmeFrame-NPU-Temp default branch (NPU, CDSP HMX)
+#   zymooll zymooll/UmeFrame main (CDSP HMX NPU + automatic ncnn_fp16 fallback)
 #
 # Runs on GitHub's arm64 Ubuntu 22.04 runner: the same environment the upstream
 # Minty release workflow uses (.github/workflows/release.yml: ubuntu-22.04-arm).
@@ -17,14 +17,14 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "minty, npz or all"
+        description: "minty, zymooll or all"
         required: false
         default: "all"
         type: choice
         options:
           - all
           - minty
-          - npz
+          - zymooll
       force:
         description: "Rebuild even if this version is already indexed for this flavor"
         type: boolean
@@ -33,7 +33,7 @@ on:
     branches:
       - main
     paths:
-      - "device/patch/quick-panel.patch"
+      - "device/patch/quick-panel-zymooll.patch"
       - "device/patch/quick-panel-minty.patch"
       - "device/patch/apply_qp.py"
       - ".github/workflows/patch-build.yml"
@@ -51,12 +51,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [minty, npz]
+        variant: [minty, zymooll]
     runs-on: ubuntu-22.04-arm
     env:
       VARIANT: ${{ matrix.variant }}
       FLAVOR: ci-ubuntu-22.04-arm
       ORT_VERSION: "1.23.1"
+      EXPECTED_PATCH_VERSION: "0.7.0"
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
@@ -93,9 +94,10 @@ jobs:
             curl -fsSL -o "$W/src.zip" "https://api.github.com/repos/Minty245/UmeFrame/zipball/$TAG"
             VERSION="$TAG"
           else
-            SHA=$(git ls-remote https://github.com/wszyzs/UmeFrame-NPU-Temp HEAD | cut -f1)
+            SHA=$(gh api repos/zymooll/UmeFrame/commits/main --jq .sha)
             echo "ref=$SHA" >> "$GITHUB_OUTPUT"
-            curl -fsSL -o "$W/src.zip" "https://github.com/wszyzs/UmeFrame-NPU-Temp/archive/$SHA.zip"
+            gh api "repos/zymooll/UmeFrame/zipball/$SHA" > "$W/src.zip"
+            VERSION="1.2.0+cdsp_hmx.${SHA:0:7}"
           fi
           python3 - "$W/src.zip" "$W/src-tmp" <<'PY'
           import sys, zipfile
@@ -174,7 +176,7 @@ jobs:
           Upstream version: \`$VERSION\` (ref \`${{ steps.fetch.outputs.ref }}\`)
           Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-          The Quick Panel patch no longer applies cleanly to this upstream version. Adapt the patch (\`device/patch/quick-panel.patch\` or \`quick-panel-minty.patch\`) and re-run the workflow." || true
+          The Quick Panel patch no longer applies cleanly to this upstream version. Adapt the patch (\`device/patch/quick-panel-zymooll.patch\` or \`quick-panel-minty.patch\`) and re-run the workflow." || true
             fi
             exit 1
           }
@@ -183,7 +185,7 @@ jobs:
             git apply --check "$GITHUB_WORKSPACE/device/patch/quick-panel-minty.patch" || conflict "quick-panel-minty.patch does not apply cleanly to Minty $VERSION"
             git apply "$GITHUB_WORKSPACE/device/patch/quick-panel-minty.patch"
           else
-            python3 "$GITHUB_WORKSPACE/device/patch/apply_qp.py" --check "$W/src-patched" || conflict "quick-panel.patch does not apply cleanly to NPU-Temp $VERSION"
+            python3 "$GITHUB_WORKSPACE/device/patch/apply_qp.py" --check "$W/src-patched" || conflict "quick-panel-zymooll.patch does not apply cleanly to zymooll $VERSION"
             python3 "$GITHUB_WORKSPACE/device/patch/apply_qp.py" "$W/src-patched"
           fi
 
@@ -228,9 +230,10 @@ jobs:
           W="$RUNNER_TEMP/work"
           mkdir -p "$W/dist/diffs"
           python3 - "$W" "$VARIANT" "$VERSION" "$FLAVOR" <<'PY'
-          import hashlib, json, os, sys, bsdiff4
+          import gzip, hashlib, json, os, sys, bsdiff4
           W, variant, version, flavor = sys.argv[1:5]
           BASE = "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/"
+          expected_marker = ("QP_PATCH_VERSION=" + os.environ["EXPECTED_PATCH_VERSION"]).encode()
           official = os.path.join(W, "official", "fht-frame", "build")
           pristine = os.path.join(W, "build-pristine")
           patched = os.path.join(W, "build-patched")
@@ -240,7 +243,7 @@ jobs:
               upstream = "Minty245/UmeFrame"
           else:
               backend = "npu"
-              upstream = "wszyzs/UmeFrame-NPU-Temp"
+              upstream = "zymooll/UmeFrame"
           files = {}
           specs = [
               ("fht-trackerd", "bin/fht-trackerd", "fht-trackerd"),
@@ -255,6 +258,8 @@ jobs:
                   old_p = os.path.join(pristine, rel)
               old = open(old_p, "rb").read()
               new = open(new_p, "rb").read()
+              assert b"QP_PATCH_VERSION=0.6.7" not in new, f"{name} embeds stale patch version 0.6.7"
+              assert expected_marker in new, f"{name} is missing handshake {expected_marker!r}"
               diff = bsdiff4.diff(old, new)
               back = bsdiff4.patch(old, diff)
               assert back == new, f"roundtrip failed for {name}"
@@ -266,7 +271,11 @@ jobs:
                   "install_path": install_path,
                   "pristine": {"sha256": hashlib.sha256(old).hexdigest(), "size": len(old)},
                   "patched": {"sha256": hashlib.sha256(new).hexdigest(), "size": len(new)},
-                  "diff": {"file": f"diffs/{fname}", "url": BASE + fname, "sha256": hashlib.sha256(diff).hexdigest(), "size": len(diff)},
+                  "diff": {
+                      "file": f"diffs/{fname}", "url": BASE + fname,
+                      "sha256": hashlib.sha256(diff).hexdigest(), "size": len(diff),
+                      "gzip_size": len(gzip.compress(diff, 9)),
+                  },
               }
               print(f"{variant} {name}: pristine={len(old)} patched={len(new)} diff={len(diff)} ({len(diff)/1024:.1f} KB)")
           safe_ver = version.replace("+", "-").replace("/", "-")
@@ -341,11 +350,6 @@ jobs:
               cp "$dir/diffs/"*.bsdiff "$W/diffs/"
             fi
           done
-          entry_files=("$W/entries/"*.json)
-          if [ ${#entry_files[@]} -eq 0 ]; then
-            echo "All requested variants are already indexed; nothing to publish."
-            exit 0
-          fi
           if gh release view patches -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release view patches -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$W/assets.txt"
             if grep -qx 'patch-index.json' "$W/assets.txt"; then
@@ -356,7 +360,17 @@ jobs:
               --title "UmeFrame Quick Panel patch index" \
               --notes "bsdiff patch assets for UmeFrame Quick Panel (0.7+). Generated by .github/workflows/patch-build.yml. Not a panel release." \
               --prerelease
+            : > "$W/assets.txt"
           fi
+          # Retire the deleted NPU-Temp variant's assets; frame-native/CI entries remain.
+          while IFS= read -r asset; do
+            case "$asset" in
+              npz-*)
+                gh release delete-asset patches "$asset" -R "$GITHUB_REPOSITORY" -y
+                echo "removed retired asset $asset"
+                ;;
+            esac
+          done < "$W/assets.txt"
           python3 - "$W" <<'PY'
           import glob, json, os, sys
           W = sys.argv[1]
@@ -367,6 +381,8 @@ jobs:
               idx = {"schema": 1, "entries": []}
           merged = {}
           for existing in idx.get("entries", []):
+              if existing.get("variant") == "npz":
+                  continue
               key = (existing.get("variant"), existing.get("version"), existing.get("flavor"))
               merged[key] = existing
           for path in sorted(glob.glob(os.path.join(W, "entries", "*.json"))):
@@ -379,5 +395,11 @@ jobs:
               json.dump(idx, fh, ensure_ascii=False, indent=2)
           print(f"index entries: {len(idx['entries'])}")
           PY
-          gh release upload patches -R "$GITHUB_REPOSITORY" "$W/diffs/"*.bsdiff "$W/patch-index.json" --clobber
-          echo "published $(ls "$W/diffs" | wc -l) diff asset(s)"
+          diff_files=("$W/diffs/"*.bsdiff)
+          if [ ${#diff_files[@]} -gt 0 ]; then
+            gh release upload patches -R "$GITHUB_REPOSITORY" "${diff_files[@]}" "$W/patch-index.json" --clobber
+            echo "published ${#diff_files[@]} diff asset(s) and patch-index.json"
+          else
+            gh release upload patches -R "$GITHUB_REPOSITORY" "$W/patch-index.json" --clobber
+            echo "all requested variants already indexed; refreshed patch-index.json"
+          fi

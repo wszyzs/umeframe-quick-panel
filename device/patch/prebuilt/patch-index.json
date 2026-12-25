@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated": "2026-12-24T16:04:35Z",
+  "generated": "2026-12-25T00:39:32Z",
   "flavor": "pc-cross-zig-0.14.1",
   "note": "Each diff patches exactly one pristine binary (sha256 below) to the recorded patched binary. If the installed binary's sha256 does not match, the entry must not be applied. 'builtin' entries ship in the panel package under device/patch/prebuilt/; 'url' is the asset location on the dedicated 'patches' GitHub Release.",
   "entries": [
@@ -11,6 +11,7 @@
       "version": "v1.2.0",
       "backend": "cpu",
       "arch": "arm64",
+      "flavor": "pc-cross-zig-0.14.1",
       "builtin": true,
       "files": {
         "fht-trackerd": {
@@ -20,15 +21,15 @@
             "size": 1220024
           },
           "patched": {
-            "sha256": "7918856862a234e19a8afea7e4d0d52cadac326a3a84ddef7d03fb8e595d4ece",
+            "sha256": "328f72b8daef19aeba7da4a40c2201eefed154a99b7341472543a8ac09217b7b",
             "size": 1232736
           },
           "diff": {
             "file": "diffs/minty-1.2.0-arm64-fht-trackerd.bsdiff",
             "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/minty-1.2.0-arm64-fht-trackerd.bsdiff",
-            "sha256": "ec9ed9bdc440dddd9157a949f1f88acf621fc27793e7d089ddd6020455bf79a6",
-            "size": 67208,
-            "gzip_size": 67200
+            "sha256": "eb9e12ee9e01ab98141494491a19c23896dbbe6bc14aa43a9b73eb90c660cde7",
+            "size": 67231,
+            "gzip_size": 67223
           }
         },
         "driver_fht.so": {
@@ -38,62 +39,63 @@
             "size": 1071168
           },
           "patched": {
-            "sha256": "df411a561c0f542e677cf17efba0f1ac1a3bff84aaef9d74ca5ce967adf389d1",
+            "sha256": "911e79ec69dc54ef487af837d6a24f6997102582eba984ab948b0ab5d48eef9a",
             "size": 1075792
           },
           "diff": {
             "file": "diffs/driver-arm64.bsdiff",
             "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/driver-arm64.bsdiff",
-            "sha256": "b5c49bd17e36c568ff14a64bdbfeca98b9d8a6d373dd15034bdaf4ed9e2060da",
-            "size": 56061,
-            "gzip_size": 56073
+            "sha256": "5fb791d4aa75ed5a779409aa5b772ff636976d7358dff9f99be30d665022956a",
+            "size": 56075,
+            "gzip_size": 56091
           }
         }
       }
     },
     {
-      "id": "npz-1.2.0-arm64",
-      "variant": "npz",
-      "upstream": "wszyzs/UmeFrame-NPU-Temp",
-      "version": "1.2.0+cdsp_hmx.6d7162",
+      "id": "zymooll-1.2.0-cdsp_hmx.182f3b4-arm64",
+      "variant": "zymooll",
+      "upstream": "zymooll/UmeFrame",
+      "version": "1.2.0+cdsp_hmx.182f3b4",
       "backend": "npu",
       "arch": "arm64",
+      "flavor": "pc-cross-zig-0.14.1",
       "builtin": true,
       "files": {
         "fht-trackerd": {
           "install_path": "bin/fht-trackerd",
           "pristine": {
-            "sha256": "ad6730dd3e019f38eeedf01867cd5104bcc775983d5e44c48e0c06a856bd0937",
-            "size": 3717752
+            "sha256": "191e9ae6fb057a567df2a2d07ac677ad7aea7536c154139f8fac2921c970e5c6",
+            "size": 3720792
           },
           "patched": {
-            "sha256": "b63d149ac09bc9bb8642ca733336151ad79d1b2d8f386540ccea096e1b80c481",
-            "size": 3731968
+            "sha256": "4390cda4ff008f94ff1f3193999717b5727b9f30b32db360c24ca339a41fd0d4",
+            "size": 3735024
           },
           "diff": {
-            "file": "diffs/npz-1.2.0-arm64-fht-trackerd.bsdiff",
-            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/npz-1.2.0-arm64-fht-trackerd.bsdiff",
-            "sha256": "e9e08c80e835fd4dd9c21a7323acc41a3e1d3ab9695fa900b6fb809109e815b2",
-            "size": 103455,
-            "gzip_size": 103438
+            "file": "diffs/zymooll-1.2.0-arm64-fht-trackerd.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/zymooll-1.2.0-arm64-fht-trackerd.bsdiff",
+            "sha256": "b82a4820e608d5ec8e87e109b91ece0feda4935966324345fcfe83591bc10f20",
+            "size": 103732,
+            "gzip_size": 103713
           }
         },
         "driver_fht.so": {
           "install_path": "driver/fht/bin/linuxarm64/driver_fht.so",
           "pristine": {
-            "sha256": "892a529053df428294af1eef2005e17b58046b0f2093832ea2dbbb6b701e6637",
-            "size": 1071168
+            "sha256": "7127c78f2c283a7f4f315a429bf6cdb4ea82abc52b1aeca840fd5780d9213164",
+            "size": 1088736
           },
           "patched": {
-            "sha256": "df411a561c0f542e677cf17efba0f1ac1a3bff84aaef9d74ca5ce967adf389d1",
-            "size": 1075792
+            "sha256": "06c1bf8b6b7f473350e87f7ec01784650883f4fd64e05b0d0999807d8d7e8057",
+            "size": 1093312
           },
           "diff": {
-            "file": "diffs/driver-arm64.bsdiff",
-            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/driver-arm64.bsdiff",
-            "sha256": "b5c49bd17e36c568ff14a64bdbfeca98b9d8a6d373dd15034bdaf4ed9e2060da",
-            "size": 56061,
-            "gzip_size": 56073
+            "file": "diffs/zymooll-1.2.0-arm64-driver_fht.so.bsdiff",
+            "url": "https://github.com/wszyzs/umeframe-quick-panel/releases/download/patches/zymooll-1.2.0-arm64-driver_fht.so.bsdiff",
+            "sha256": "9fbac40f8d040c7a8896b1c47b6e1bb7b9d0449f665de3b4aa170375581ce205",
+            "size": 62595,
+            "gzip_size": 62605
           }
         }
       }

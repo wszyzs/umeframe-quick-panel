@@ -30,7 +30,7 @@ TRACKED_FILES = (
     "src/common/qp_config_watch.h",
 )
 
-PATCH_NAME = "quick-panel.patch"
+PATCH_NAME = "quick-panel-zymooll.patch"
 SCRIPT_DIR = Path(__file__).resolve().parent
 PATCH_PATH = SCRIPT_DIR / PATCH_NAME
 
@@ -445,7 +445,7 @@ def apply_patch(root: Path, patch_path: Path, check_only: bool) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Apply the sibling quick-panel.patch to a clean source tree without requiring a Git repository.",
+        description="Apply the sibling quick-panel-zymooll.patch to a clean source tree without requiring a Git repository.",
         usage="python3 device/patch/apply_qp.py [--check] CLEAN_SOURCE_ROOT",
     )
     parser.add_argument("--check", action="store_true", help="verify only; do not modify the source tree")
@@ -453,7 +453,7 @@ def main(argv=None) -> int:
         "--generate",
         nargs=2,
         metavar=("PRISTINE", "MODIFIED"),
-        help="developer-only: regenerate sibling quick-panel.patch from clean PRISTINE and MODIFIED source roots",
+        help="developer-only: regenerate sibling quick-panel-zymooll.patch from clean PRISTINE and MODIFIED source roots",
     )
     parser.add_argument("source_root", nargs="?", help="CLEAN_SOURCE_ROOT (upstream source tree)")
 

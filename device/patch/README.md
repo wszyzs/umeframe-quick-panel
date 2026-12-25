@@ -1,11 +1,24 @@
-# UmeFrame 源码补丁与安装（Quick Panel v0.6.7）
+# UmeFrame 源码补丁与安装（Quick Panel v0.7.0）
 
 ## 为什么需要
 
 官方 UmeFrame 的 `driver.txt` 只有全局 `controllers_with_hands = true|false`，没有左/右手开关。
 Quick Panel 的 **强制左手/右手、永久关闭左/右手、永久开启左/右手** 需要按侧控制，同时还要让驱动、tracker 和找手加速配合工作。
 
-当前 v0.6.7 使用统一补丁 [`quick-panel.patch`](quick-panel.patch)，由 [`apply_qp.py`](apply_qp.py) 检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。Framely 安装 hook 不会自动应用此补丁，仍由用户在需要单侧功能时手动运行 `apply_qp.py`。
+当前 v0.7.0 使用 [`quick-panel-zymooll.patch`](quick-panel-zymooll.patch) 适配 `zymooll/UmeFrame` 主线（Minty245 v1.2.0 官方版用 [`quick-panel-minty.patch`](quick-panel-minty.patch)），由 [`apply_qp.py`](apply_qp.py) 检查、应用和生成。补丁只改用户自己的 UmeFrame **源码副本**；编译安装也只写入 `~/.local/share/frame-hand-tracking/`，不碰 `/opt/steamvr`、`/etc` 或任何系统文件。已退役的 `wszyzs/UmeFrame-NPU-Temp` 变体不再支持，其旧 `quick-panel.patch` 已移除。
+
+## 0.7 自动差分下载（用户端零编译）
+
+普通用户不需要手动编译：面板 0.7 起读取已安装 UmeFrame 的 `VERSION` 与原始二进制 sha256，原生握手不匹配时在设置页显示「检测到 UmeFrame vX.Y.Z，点击下载适配补丁」。
+
+- 索引：先查随包内置的 `prebuilt/patch-index.json`（`device/patch/prebuilt/`，`flavor: pc-cross-zig-0.14.1`），未命中再查专用 prerelease 标签 `patches` 上的 `patch-index.json`（`.github/workflows/patch-build.yml` 每日构建并滚动发布 `flavor: ci-ubuntu-22.04-arm` 条目；`zymooll` 主线另有在 Frame 原生编译的 `flavor: frame-native` 条目）。
+- 下载（`patch_download`）：按 `variant + version + flavor` 与**原版二进制 sha256** 选中条目 → 取内置差分或下载差分 → 校验差分 sha256 → `bspatch`（纯 Python stdlib `bz2`，无第三方依赖）→ 校验结果 patched sha256 → 暂存到面板自己的 `patch-stage/`。**全程不写 UmeFrame 安装目录**。
+- 安装：只有用户在设置页点击现有的『修改并备份原配置』（`backup_apply`）才会先备份（跟踪清单已扩展到 `driver_fht.so` + `fht-trackerd`）→ 成对替换 → 校验 → 启用单手。还原 / 卸载按备份内容回滚二进制；若替换后 UmeFrame 又被更新，还原会跳过已被外部替换的二进制并给出提示。
+- 无适配 / 离线：显示「UmeFrame vX.Y.Z 暂无适配补丁，单手功能不可用，其它功能正常」+「检查更新」（`patch_check` 重新拉取在线索引，网络失败只降级不报错）；不动二进制，全局功能照常。
+- 替换二进制后需要重启 `fht-trackerd.service` / `steamvr.service` 才生效（与手动编译安装相同）。
+- 索引/差分字段与校验规则详见 [`prebuilt/README.md`](prebuilt/README.md)。
+
+Framely 安装 hook 不会自动应用源码补丁，仍由用户在需要单侧功能时手动运行 `apply_qp.py`。
 
 ## 与 Framely 插件配合
 
@@ -31,11 +44,13 @@ Quick Panel 的 **强制左手/右手、永久关闭左/右手、永久开启左
 cd ~/umeframe-quick-panel
 
 # 只检查，不写入源码
-python3 device/patch/apply_qp.py --check ~/UmeFrame-latest-NPU-ready/source
+python3 device/patch/apply_qp.py --check ~/UmeFrame-src
 
 # 应用补丁（幂等：已完整应用时直接提示 nothing to do）
-python3 device/patch/apply_qp.py ~/UmeFrame-latest-NPU-ready/source
+python3 device/patch/apply_qp.py ~/UmeFrame-src
 ```
+
+Minty245 v1.2.0 源码使用独立补丁，直接执行 `git apply --check device/patch/quick-panel-minty.patch`，再执行 `git apply device/patch/quick-panel-minty.patch`。
 
 `apply_qp.py` 的行为：
 
@@ -50,11 +65,11 @@ python3 device/patch/apply_qp.py ~/UmeFrame-latest-NPU-ready/source
 python3 device/patch/apply_qp.py --generate PRISTINE_SOURCE_ROOT MODIFIED_SOURCE_ROOT
 ```
 
-它只比较上述 6 个文件，原子重写同目录的 `quick-panel.patch`；没有差异、路径是符号链接或参数错误时拒绝生成。
+它只比较上述 6 个文件，原子重写同目录的 `quick-panel-zymooll.patch`；没有差异、路径是符号链接或参数错误时拒绝生成。
 
 ### 旧分步脚本已弃用
 
-以下旧脚本和旧补丁已被 `quick-panel.patch` 取代，**不要在新流程中继续使用，也不要和统一补丁叠加**：
+以下旧脚本和旧补丁已被 `quick-panel-zymooll.patch` / `quick-panel-minty.patch` 取代，**不要在新流程中继续使用，也不要和统一补丁叠加**：
 
 | 旧文件 | 已并入统一补丁的内容 |
 | --- | --- |
@@ -70,7 +85,7 @@ python3 device/patch/apply_qp.py --generate PRISTINE_SOURCE_ROOT MODIFIED_SOURCE
 
 ## 混合补丁状态与自动回退
 
-驱动和 tracker 必须同时具备 v0.6.7 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
+驱动和 tracker 必须同时具备 v0.7.0 补丁能力，单侧功能才可用。守护进程会直接探测已安装二进制，而不是只看配置：
 
 - 驱动：`driver_supports_perhand()` 在 `driver_fht.so` 中查找 `hand_off_` 与 `controllers_with_hands_` 标记。
 - tracker：`tracker_supports_handoff()` 在 `bin/fht-trackerd` 中查找 `hand_off_left` 与 `hand_force_left` 标记。
@@ -159,7 +174,7 @@ systemctl --user restart steamvr.service
 ```bash
 # 源码应显示已完整应用
 python3 device/patch/apply_qp.py --check ~/UmeFrame-src
-# 期望：OK: quick-panel.patch is already fully applied ...
+# 期望：OK: quick-panel-zymooll.patch is already fully applied ...
 
 # 两个二进制都应包含单侧补丁标记
 grep -c hand_off_left "$HOME/.local/share/frame-hand-tracking/driver/fht/bin/linuxarm64/driver_fht.so"
