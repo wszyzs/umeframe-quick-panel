@@ -1,3 +1,5 @@
+> **⚠️ This project is archived (2026-12-25) and no longer maintained.** Final release: [v0.7.0-beta.1](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/v0.7.0-beta.1) (beta); core features work. The cross-environment patch-matching problem (user-compiled binaries differ by hash) was not fully solved; planned improvements remain design-stage (see TODO.md). **If you need it, build and install it yourself**: the panel installs with sh install.sh; for single-hand patches, apply the source patch to UmeFrame with device/patch/apply_qp.py and compile on the Frame via the official rame_install.sh — this works in any environment (steps below and in device/patch/README.md). The repo is read-only; code and docs are kept for reference or forking.
+
 # UmeFrame Quick Panel
 [中文](README.md) · [English](README.en.md)
 
