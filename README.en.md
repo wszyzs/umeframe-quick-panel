@@ -50,6 +50,17 @@ Downloads for every Release up to and including 0.6.7 have been disabled. Those 
 - **90Hz gate**: with `fast_hands` at 90 the mode controls are greyed out and rejected by the backend; switching back to 60/Off restores them; mid-session changes are otherwise left alone.
 - **Updates**: GitHub Releases or a LAN `update-feed` (`~/.config/fht-qam/update-feed`), Stable/Beta channels, semver compare, SHA-256 check, safe extraction and VERSION verification. The default feed resolves the newest GitHub release through the Releases API list (Stable skips prereleases, Beta includes them; the dead `/releases/latest` path is not used); package version, file name and checksum come from the release's `update.json`. For this beta the tag `v0.7.0-beta.1`, package `VERSION`, asset name `umeframe-quick-panel-0.7.0-beta.1.tar.gz` and `update.json` version all agree (the binary patch handshake `QP_PATCH_VERSION` stays `0.7.0` independently; the new updater still tolerates legacy tag vs package-core mismatches), falling back to the tag-normalized version plus the asset digest when `update.json` is unreachable. Put `tag:vX.Y.Z-beta.N` in the `update-feed` file (or set `FHT_QAM_UPDATE_TAG`) to pin a specific GitHub release; offline/404 failures degrade gracefully. Installation is staged: all program and language assets are extracted to a temporary directory beside the installation, then swapped in while the old files are retained; if an I/O error occurs during replacement, the already-replaced originals are restored. The service restarts after a successful install.
 
+### Manual patch placement (offline / failed online download)
+
+The Settings patch button prefers the diffs bundled inside the package (when a builtin entry matches it reads "Prepare compatible patch" and works fully offline); only when nothing builtin matches does it query the online [patches release](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/patches). If the device cannot reach the network, place files manually:
+
+1. On a networked computer, download the needed `.bsdiff` files (keep the original filenames) and the latest `patch-index.json` from the `patches` release.
+2. Put the `.bsdiff` files into `~/.local/share/umeframe-quick-panel/patch/prebuilt/diffs/` (matching the index's `diff.file` relative paths).
+3. If the entry is not in the builtin index, wrap the latest index in the remote-cache format and write it to `~/.config/fht-qam/patch-index-remote.json` (format documented in [prebuilt/README.md](device/patch/prebuilt/README.md)).
+4. Restart the `fht-qam` user service or press "Check for updates" in Settings to see the entry. Files whose SHA-256 disagrees with the index are explicitly rejected; placing patches never modifies UmeFrame automatically — writing still requires pressing "Modify and Back Up Original Config".
+
+See the compatibility table in [prebuilt/README.md](device/patch/prebuilt/README.md) for which diff fits which project and install method.
+
 ## Install
 
 ### GitHub direct download
