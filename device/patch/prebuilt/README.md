@@ -76,6 +76,36 @@ All four diffs were round-trip verified with both `bsdiff4` and the daemon's
 pure-Python `bspatch`. Every reconstructed patched binary contains
 `QP_PATCH_VERSION=0.7.0` exactly once and contains no `0.6.7` marker.
 
+## 每个补丁对应的项目适配（Which patch fits which project）
+
+| 差分文件 | 适配项目 | 适配的安装方式 | 风味 |
+| --- | --- | --- | --- |
+| `minty-v1.2.0-arm64-fht-trackerd.bsdiff` + `minty-v1.2.0-arm64-driver_fht.so.bsdiff` | [Minty245/UmeFrame](https://github.com/Minty245/UmeFrame) v1.2.0（CPU 后端） | 官方 Release 预编译包 `fht-frame.tar.gz` 直接安装的用户 | `ci-ubuntu-22.04-arm`（锚定官方发布二进制） |
+| `zymooll-…-frame-native-fht-trackerd.bsdiff` + `zymooll-…-frame-native-driver_fht.so.bsdiff` | [zymooll/UmeFrame](https://github.com/zymooll/UmeFrame) main@`182f3b4b58`（CDSP HMX NPU + CPU 自动回退） | 在 Frame 上用官方 `frame_install.sh` 本机编译安装（GCC 15.2.1 / CMake 4.2.3 / SteamOS `20261214.6153315` / ORT 1.23.1 / ncnn 20261020） | `frame-native`（锚定实机官方流程编译产物） |
+| `zymooll-1.2.0-cdsp_hmx.182f3b4-arm64-*.bsdiff`（仅在线 `patches` 发布，不内置） | 同上 zymooll main@`182f3b4b58` | GitHub Actions ubuntu-22.04-arm 云端编译的产物（备用锚点，供未来官方预编译对齐） | `ci-ubuntu-22.04-arm` |
+
+配对规则：追踪器与驱动的两个差分必须成对使用；面板按已装二进制的原版 SHA-256 自动选择唯一匹配条目，哈希对不上就不提供补丁（其它功能正常）。已删除的 `wszyzs/UmeFrame-NPU-Temp` 与 zymooll 旧分支不在适配范围。
+
+## 手动放置补丁（离线 / 下载失败时）
+
+面板「准备/下载适配补丁」优先读内置目录，其次读在线 `patches` 源。若设备离线且内置未命中（例如上游出了新版本），可手动放置：
+
+1. 在能联网的电脑从 [patches 发布页](https://github.com/wszyzs/umeframe-quick-panel/releases/tag/patches) 下载所需 `.bsdiff`（文件名保持不变）与最新 `patch-index.json`。
+2. 把 `.bsdiff` 按索引中 `diff.file` 的相对路径放进面板安装目录：
+   `~/.local/share/umeframe-quick-panel/patch/prebuilt/diffs/<文件名>`
+3. 若条目不在内置索引中，把最新索引包装为远程缓存格式写入
+   `~/.config/fht-qam/patch-index-remote.json`：
+
+   ```json
+   {"schema": 1, "fetchedAt": <当前毫秒时间戳>, "url": "manual",
+    "status": {"checkedAt": <同上>, "ok": true, "error": null, "url": "manual", "entries": <条目数>},
+    "index": <patch-index.json 原文>}
+   ```
+
+4. 重启 `fht-qam` 用户服务或在设置里点「检查更新」，条目即出现；写入仍需点「应用修改并备份」。
+
+安全说明：放置的文件必须与索引记录的 SHA-256 完全一致，校验不符会被明确拒绝，绝不静默采用；手动放置只影响候选补丁，不会自动修改 UmeFrame 文件。
+
 ## Files
 
 - `patch-index.json` — schema 1 builtin index with two entries.
